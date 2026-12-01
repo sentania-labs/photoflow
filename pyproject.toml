@@ -1,0 +1,62 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "photoflow"
+dynamic = ["version"]
+description = "A local-first photo library manager for Windows"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+
+# Pillow and pi-heif decode thumbnails; pi-heif is decode-only and carries no
+# GPL x265 encoder. numpy ranks semantic search. The remaining requirements
+# support the vendored iCloud client; no native toolchain is needed on Windows.
+dependencies = [
+    "Pillow>=10.0",
+    "pi-heif>=1.0",
+    "numpy>=1.26",
+    "requests",
+    "urllib3",
+    "certifi",
+    "typing_extensions",
+    "srp",
+    "keyring",
+    "keyrings.alt",
+    "pytz",
+    "tzlocal",
+    "tzdata",
+]
+
+[project.optional-dependencies]
+# 8.2 is the floor for `importorskip(exc_type=...)`, which tests/gui/test_qt_layer.py
+# needs to skip on a missing Qt native library instead of aborting collection.
+dev = ["pytest>=8.2", "pyyaml>=6"]
+gui = ["PySide6>=6.7.2"]
+build = ["pyinstaller>=6.9.0"]
+# The face detector and embedder run through the
+# onnxruntime CPU wheel, a prebuilt wheel with no native toolchain; numpy is
+# its own requirement and the grouping's. The two model files are not a
+# dependency: they are downloaded once, hashes checked, by `photoflow faces
+# download-models`. Without this extra `photoflow.faces` imports and the
+# face pass refuses with the reason; everything else works.
+faces = ["onnxruntime>=1.17", "numpy>=1.26"]
+
+[project.scripts]
+photoflow = "photoflow.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+# Tests run from a checkout and resolve the vendored iCloud client locally.
+pythonpath = ["src", "third_party"]
+testpaths = ["tests"]
+
+[tool.setuptools.dynamic]
+version = {attr = "photoflow._version.__version__"}
+
+[tool.setuptools.package-data]
+"photoflow" = ["data/*.csv"]
+"photoflow.gui" = ["resources/*.qss", "resources/*.json", "resources/*.txt", "resources/*.ico", "resources/*.svg"]

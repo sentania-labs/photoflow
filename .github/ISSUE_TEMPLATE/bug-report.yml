@@ -1,0 +1,31 @@
+name: Bug report
+description: Report something that is broken.
+title: "[Bug] "
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the bug as you saw it. Include error messages or the relevant lines of the help report. Please remove anything private (names, paths, account details) first.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Exact steps, a failing command, or "happens every time X runs".
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: PhotoFlow version
+      description: The version in the installer file name or the window title bar, if you know it.
+    validations:
+      required: false

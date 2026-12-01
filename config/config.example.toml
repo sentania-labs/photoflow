@@ -1,0 +1,225 @@
+# photoflow Phase 1a example config.
+#
+# Everything in this file is synthetic. The Apple IDs are on example.invalid,
+# which cannot resolve, and the paths are placeholders on a machine that does
+# not exist. Copy it to config/config.toml and edit it there.
+#
+# Nothing secret belongs in this file, ever. There is no password key and
+# there is no two-factor key, by design:
+#
+#   * The password, when one is needed at all, comes from the environment
+#     variable PHOTOFLOW_PASSWORD_<ACCOUNT NAME IN CAPS>. A trusted session
+#     usually means no password is needed, because the stored session token
+#     is revalidated first.
+#   * The two-factor code is only ever typed by a human at a terminal, into
+#     `photoflow auth`. No file, config key, or environment variable can
+#     supply it.
+#
+# session_dir, staging_root, catalog, and audit_log_dir all point OUTSIDE the
+# repository. Session state and downloaded media must never enter this repo
+# (see CONTRIBUTING.md).
+
+[app]
+# Whether PhotoFlow checks GitHub for a newer release at launch and links to
+# it beside its version. Optional; true is the default. Set false to turn the
+# check off. Nothing is downloaded or installed either way.
+check_for_updates = true
+
+[download]
+# Parallel original transfers per account, 1 to 4. Default: 2.
+# Use 4 for the speed pilot (or set it in Settings, Advanced, Download speed); 1 keeps synchronous download behavior.
+workers = 2
+
+[paths]
+# PhotoFlow's own files (staging, the catalog, thumbnails, logs and iCloud
+# sessions) default to a PhotoFlow folder in your local application data:
+# %LOCALAPPDATA%\PhotoFlow, which is C:\Example\you\AppData\Local\PhotoFlow for a user named
+# "you". A config file cannot expand %LOCALAPPDATA%, so write the full path,
+# as the first-run window does. Your photo library and the Shutterfly export
+# are your files and default to your Pictures folder instead.
+
+# Where downloaded originals land, per account (and copies from a local
+# source, per source), until `photoflow place` moves them into the library.
+staging_root = "C:\\Example\\you\\AppData\\Local\\PhotoFlow\\staging"
+
+# The managed library: `photoflow place` moves every file with a sure enough
+# date to <library_root>/<YYYY>/<MM>/<name>. Optional; when it is left out the
+# default is a `library` folder beside staging_root, which would be app data,
+# so set it to a folder under Pictures as here. It may not be inside
+# staging_root.
+library_root = "C:\\Example\\you\\Pictures\\PhotoFlow"
+
+# The SQLite catalog: one row per staged file, keyed by source asset, which
+# is what makes a re-run safe to repeat. Identical bytes from a second
+# account are kept as their own copy and flagged as an exact duplicate.
+catalog = "C:\\Example\\you\\AppData\\Local\\PhotoFlow\\photoflow.sqlite"
+
+# The thumbnail cache the window's Browser tab paints from: a `grid` and a
+# `preview` folder of small JPEGs keyed by catalog row and content hash,
+# filled by `photoflow thumbnails`, by the last step of every sync, and on
+# demand as the grid scrolls. Optional; the default is a `Thumbnails`
+# folder beside the catalog file, which for the catalog above is exactly
+# this value. Safe to delete at any time (it is rebuilt), and it may not be
+# inside staging_root or library_root.
+thumbnails_root = "C:\\Example\\you\\AppData\\Local\\PhotoFlow\\Thumbnails"
+
+# Where `photoflow export run` writes the Shutterfly export: one folder per
+# book year or album (`Book year 2019-2020\2019-07\IMG_0001-1a2b3c4d.jpg`),
+# HEIC converted to JPEG, a manifest.json and manifest.csv in each. These are
+# derived copies; the library is only read, and the upload to Shutterfly
+# stays manual. Optional; when it is left out the default is a `Shutterfly
+# export` folder beside staging_root, which would be app data, so set it to a
+# folder under Pictures as here. It may not be inside staging_root or
+# library_root, nor contain them.
+export_root = "C:\\Example\\you\\Pictures\\PhotoFlow photo books"
+
+# Where the JSONL audit trail (`photoflow.jsonl`) is written. This is the
+# record that answers "when a picture is reported missing, where did it go".
+# It is rotated by size (see [logging]). The dated `photoflow sync` logs
+# (newest thirty kept) and the scheduled task's definition and working folder
+# live here too.
+audit_log_dir = "C:\\Example\\you\\AppData\\Local\\PhotoFlow\\logs"
+
+# Optional. How much the audit log says and how large it may grow. The values
+# shown are the defaults.
+[logging]
+# "normal" leaves out the per-item lines that only say nothing happened (the
+# step summaries keep the counts). "detailed" writes every line, for debugging.
+# Settings, Advanced changes it; `photoflow --log-level detailed ...` changes
+# it for one command.
+level = "normal"
+# Rotate photoflow.jsonl when it passes this many megabytes (1 to 4096)...
+max_mb = 25
+# ...and keep this many older files beside it (1 to 100).
+keep = 5
+
+[period]
+# The one timezone every period boundary resolves in. A month is a local
+# calendar concept and an asset date is an instant, so without this a photo
+# taken at 11:40pm on March 31 would land in a different period depending on
+# where the process happened to run. Both the local and the UTC form of every
+# resolved period are written to the audit trail.
+timezone = "America/New_York"
+
+# The book year, per SPEC: April 1 to March 31 by default.
+book_year_start_month = 4
+book_year_start_day = 1
+
+# Used when `photoflow download` is run without --period, and by every
+# `photoflow sync` (the scheduled run) for every account. "since-last-sync"
+# covers everything since the last scheduled sync that finished, through the
+# end of this month, so the nightly check is up to date with today. It always
+# reopens the month before the last sync as well, in case a photo from the
+# end of that month reached iCloud late, and with no sync yet it is last month
+# plus this month. Photos already downloaded are skipped, so the overlap costs
+# nothing. Deliberately a relative period rather than "everything": an unnamed
+# default is how a scheduled task quietly starts pulling a decade. An older
+# file that says "last-month" is read as "since-last-sync"; any other period
+# you write here is kept as written.
+default = "since-last-sync"
+
+[library]
+# The name of a file placed in the library, without its extension, as a
+# template of tokens: {date} (YYYYMMDD), {time} (HHMMSS), {year} {month}
+# {day} {hour} {minute} {second} (the chosen date in [period] timezone),
+# {stem} (original name), {source} (account or folder name) and {id} (first
+# eight hex digits of the file's SHA-256). Optional; the default is the
+# value below. Without {id}, two different files that would share a name
+# get `-<id>` on the later one. Applies to files placed from then on.
+# Other presets: "{date}_{time}_{stem}" and "{date}_{time}".
+name_format = "{stem}-{id}"
+
+[dates]
+# How far apart two trustworthy date sources (EXIF, QuickTime, the iCloud
+# asset date) may be and still count as agreeing. Two agreeing sources are
+# high confidence; two that disagree by more than this are a conflict that
+# `photoflow dates` records for review and never resolves by guessing. This
+# whole table is optional; 120 is the default.
+tolerance_seconds = 120
+
+[variants]
+# How many of the 64 bits of two files' perceptual hashes may differ and
+# the two still be one picture (another size, quality or format, a HEIC
+# and its JPEG export). `photoflow variants`, the last step of `sync`,
+# groups such files with the evidence and a suggested keeper; nothing
+# moves. This whole table is optional; 6 is the default.
+max_distance = 6
+
+[classify]
+# Device screen sizes `photoflow classify` (sync runs it after thumbnails)
+# knows beyond its built-in table of iPhone, iPad, Android and desktop
+# screens. A file whose pixel size is exactly a screen's is probably a
+# screenshot; add your own devices as "WIDTHxHEIGHT". Judgements carry
+# their evidence, your own word in the inspector wins, and nothing moves.
+# This whole table is optional; an empty list is the default.
+device_screens = []
+
+[coverage]
+# How old a complete walk of an iCloud account may be and still count as a
+# current enumeration, in days. `photoflow coverage` only says a file is
+# "verified not in iCloud" when every account has such a walk and every
+# asset in it has been hashed (`photoflow coverage hash --account NAME`,
+# which downloads originals only to take their SHA-256 and keeps nothing
+# else). Optional; 30 is the default.
+max_age_days = 30
+
+[suggest]
+# How `photoflow suggest run` (the command line only; the Events page picks
+# occasions by day and does not read these) cuts event
+# candidates from the timeline of placed files: a new event starts where
+# the gap to the previous photo is longer than event_gap_hours, or where
+# both photos carry a GPS position (read from the EXIF into the thumbnail
+# cache's facts sidecar) further apart than event_distance_km; a burst of
+# fewer than min_event_files photos is not a candidate. The candidates
+# exist with AI off and can be accepted under a name you type; with AI on
+# a text model proposes names and albums, which are applied only when you
+# accept them, and tags, which are applied quietly as search words. This
+# whole table is optional; these are the defaults.
+event_gap_hours = 4
+event_distance_km = 25
+min_event_files = 3
+
+[ai]
+# AI provider profiles and the authorization gate (roadmap slice 17). Off by
+# default: while false, every AI call is refused and only a local profile
+# can be validated, so the library runs with AI entirely disabled. Profiles
+# (`photoflow ai add`, or the window's AI features page (Settings, Advanced)) and their keys
+# (`photoflow ai set-key`, stored in Windows Credential Manager) are not in
+# this file; the config holds only a profile's name. A cloud profile sends
+# nothing until `photoflow ai authorize NAME --kind KIND` has shown exactly
+# what would be transmitted and recorded your word. This whole table is
+# optional. The AI features page (Settings, Advanced) saves its own on/off choice and routing in the
+# catalog, which override the values here.
+enabled = false
+
+[ai.tasks]
+# The saved profile each task uses, by name. Each is optional; a task not
+# named here uses the first local profile with the right capability, then a
+# cloud profile you have authorized, and never a cloud profile without an
+# authorization. `photoflow ai status` shows the choice and why.
+# caption = "spark"
+# embed = "spark"
+# faces = "spark"
+# search = "spark"
+# suggest = "spark"
+
+[[accounts]]
+name = "primary"
+apple_id = "first.person@example.invalid"
+session_dir = "C:\\Example\\you\\AppData\\Local\\PhotoFlow\\sessions\\primary"
+
+[[accounts]]
+name = "secondary"
+apple_id = "second.person@example.invalid"
+session_dir = "C:\\Example\\you\\AppData\\Local\\PhotoFlow\\sessions\\secondary"
+
+# Local folders to import into the same catalog (optional; omit the whole
+# block if there are none). The folder is only ever read: `photoflow
+# import-local --source onedrive` hashes every photo and video under it,
+# copies each into staging_root\onedrive, and the originals stay exactly
+# where and as they are. The name shares a namespace with the account names
+# and is what `--account` takes in verify, dates, place, review and status.
+# The folder may not be inside staging_root or library_root, nor contain them.
+[[local_sources]]
+name = "onedrive"
+path = "C:\\Example\\someone\\OneDrive\\Pictures"

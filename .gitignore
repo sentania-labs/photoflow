@@ -1,0 +1,51 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+
+# Build and release artifacts
+self-test-report.json
+release-notes.md
+dl_dir/
+
+# SQLite catalog
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Audit logs. Today's are benign, but an audit log records what a run did
+# against a real account (paths, filenames, account names), so it is the
+# category of artifact that must never become committable. Ignored by
+# pattern rather than by the one filename a run happens to produce.
+*.jsonl
+/audit/
+
+# iCloud sessions/credentials and any real photo/video corpus must never
+# enter this repo (see CONTRIBUTING.md). These are the conventional
+# local paths a resident might otherwise be tempted to use during testing;
+# they are gitignored defensively even before any code creates them. Test
+# fixtures are synthetic and live under tests/, which is not covered by
+# these directory ignores.
+icloud_session/
+.icloudpd/
+config/config.toml
+config/*.local.yaml
+staging/
+shutterfly_staging/
+
+.DS_Store
+
+# Keep virtual environments outside the source tree.
+.venv-gui/
+.venv*/
+
+# Catalog migration backups contain private catalog contents.
+*.sqlite.bak-*
+config/*.local.toml
+uv.lock

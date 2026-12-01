@@ -1,0 +1,339 @@
+name: Release
+
+# Releases are cut by pushing an annotated v*.*.* tag on main (see
+# docs/RELEASING.md). The version comes from the tag: this workflow writes it
+# into src/photoflow/_version.py before building, so main carries a dev
+# version between releases and no commit is needed to release.
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    # A normal release run is about 5 minutes. This bound only exists so a
+    # hung step fails in minutes instead of holding a paid runner for an
+    # hour; it does not touch the refusal to publish unsigned (a step that
+    # times out fails the job, and nothing after it runs).
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      # Signing is the org's shared windows-sign action (Azure Artifact
+      # Signing) in sentania-labs/.github; the six secrets are org secrets.
+      # A release must never publish an unsigned exe by accident, so a missing
+      # secret fails here, in seconds, before anything is built.
+      - name: Refuse to start without Windows signing secrets
+        env:
+          ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.ARTIFACT_SIGNING_ENDPOINT }}
+          ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.ARTIFACT_SIGNING_ACCOUNT }}
+          ARTIFACT_SIGNING_PROFILE: ${{ secrets.ARTIFACT_SIGNING_PROFILE }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+        run: |
+          $missing = $false
+          foreach ($name in 'ARTIFACT_SIGNING_ENDPOINT','ARTIFACT_SIGNING_ACCOUNT','ARTIFACT_SIGNING_PROFILE','AZURE_TENANT_ID','AZURE_CLIENT_ID','AZURE_CLIENT_SECRET') {
+            if ([string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($name))) {
+              Write-Host "::error::Missing signing secret: $name"
+              $missing = $true
+            }
+          }
+          if ($missing) { exit 1 }
+        shell: powershell
+
+      - name: Setup Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Validate Tag
+        id: version
+        run: |
+          $version = python tools/release_tag.py validate "$env:REF_TYPE" "$env:REF_NAME"
+          if ($LASTEXITCODE -ne 0) {
+            exit 1
+          }
+          $tag = $env:REF_NAME
+
+          # actions/checkout can leave an annotated tag as a lightweight ref
+          # pointing at the commit, so re-fetch the tag object before asking
+          # what kind of object it is.
+          git fetch --force origin "refs/tags/${tag}:refs/tags/${tag}"
+          $kind = git cat-file -t "refs/tags/$tag"
+          if ($kind -ne "tag") {
+            Write-Error "Tag $tag is not annotated (object type is $kind); recreate it with git tag -a"
+            exit 1
+          }
+
+          git fetch origin main
+          $null = git merge-base --is-ancestor "${{ github.sha }}" origin/main 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Tag $tag (${{ github.sha }}) is not reachable from main; refusing to release"
+            exit 1
+          }
+          $global:LASTEXITCODE = 0
+
+          echo "version=$version" >> $env:GITHUB_OUTPUT
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        shell: powershell
+
+      - name: Duplicate Check
+        run: |
+          $tag = "${{ steps.version.outputs.tag }}"
+          try {
+            $null = gh release view $tag --json id 2>$null
+          } catch {
+            # Ignore NativeCommandError from stderr output when release is not found
+          }
+          if ($LASTEXITCODE -eq 0) {
+            Write-Error "Release $tag already exists; refusing to publish over it"
+            exit 1
+          }
+          $global:LASTEXITCODE = 0
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: powershell
+
+      - name: Stamp Version From Tag
+        run: |
+          python tools/release_tag.py stamp "${{ steps.version.outputs.version }}" src/photoflow/_version.py
+          if ($LASTEXITCODE -ne 0) {
+            exit 1
+          }
+        shell: powershell
+
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller
+          pip install .
+        shell: powershell
+
+      # Run the candidate workflow's acceptance gate on the build that ships.
+      # A controlled authenticated source must reach both the immediate and
+      # deferred diagnostic records. File existence alone is not enough, and
+      # an authentication-only artifact is not a diagnostic result.
+      - name: Diagnose acceptance gate
+        run: python tools/diagnose_acceptance.py
+        shell: powershell
+
+      - name: Build and Verify
+        timeout-minutes: 10
+        run: |
+          ./tools/build_windows_artifact.ps1 -ExpectedSha "${{ github.sha }}"
+        shell: powershell
+
+      - name: Sign PhotoFlow.exe
+        uses: sentania-labs/.github/.github/actions/windows-sign@899421db1380620b2d4e2d8ac8b6acf16fe15b99 # sentania-labs/.github windows-sign, main 2026-11-26
+        with:
+          files: ${{ github.workspace }}\dist\PhotoFlow.exe
+          endpoint: ${{ secrets.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.ARTIFACT_SIGNING_PROFILE }}
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+
+      - name: Verify PhotoFlow.exe signature
+        run: |
+          $signature = Get-AuthenticodeSignature "${{ github.workspace }}\dist\PhotoFlow.exe"
+          if ($signature.Status -ne 'Valid') {
+            Write-Error "Authenticode verification failed: $($signature.Status)"
+            exit 1
+          }
+        shell: powershell
+
+      # The build step above self-tests the unsigned exe; this repeats the
+      # self-test on the signed bytes that ship, and Assert Report below reads
+      # the report this step writes.
+      - name: Self-test signed executable
+        run: |
+          $exe = "${{ github.workspace }}\dist\PhotoFlow.exe"
+          $report = "${{ github.workspace }}\self-test-report.json"
+          if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report -Force }
+          # Same pattern as tools/build_windows_artifact.ps1: Process objects
+          # from ProcessStartInfo keep a reliable ExitCode (Start-Process
+          # -PassThru can leave it null on Windows PowerShell 5.1).
+          $info = New-Object System.Diagnostics.ProcessStartInfo
+          $info.FileName = $exe
+          $info.Arguments = "--self-test `"$report`""
+          $info.RedirectStandardError = $true
+          $info.RedirectStandardOutput = $true
+          $info.UseShellExecute = $false
+          $info.CreateNoWindow = $true
+          $proc = New-Object System.Diagnostics.Process
+          $proc.StartInfo = $info
+          $proc.Start() | Out-Null
+          $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+          $stderrTask = $proc.StandardError.ReadToEndAsync()
+          if (-not $proc.WaitForExit(120000)) {
+            $proc.Kill()
+            $proc.WaitForExit()
+            Write-Error "Signed self-test timed out after 120 seconds"
+            exit 1
+          }
+          if ($proc.ExitCode -ne 0) {
+            Write-Host $stdoutTask.Result
+            Write-Host $stderrTask.Result
+            if (Test-Path -LiteralPath $report) { Get-Content -LiteralPath $report -Raw | Write-Host }
+            Write-Error "Signed self-test failed with exit code $($proc.ExitCode)"
+            exit 1
+          }
+        shell: powershell
+
+      - name: Build installer
+        timeout-minutes: 10
+        run: |
+          choco install innosetup --version=6.7.1 --allow-downgrade --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=${{ steps.version.outputs.version }}" tools/installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        shell: powershell
+
+      - name: Sign installer
+        uses: sentania-labs/.github/.github/actions/windows-sign@899421db1380620b2d4e2d8ac8b6acf16fe15b99 # sentania-labs/.github windows-sign, main 2026-11-26
+        with:
+          files: ${{ github.workspace }}\dist\PhotoFlow-Setup-${{ steps.version.outputs.version }}.exe
+          endpoint: ${{ secrets.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.ARTIFACT_SIGNING_PROFILE }}
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+
+      - name: Verify PhotoFlow-Setup-${{ steps.version.outputs.version }}.exe signature
+        run: |
+          $signature = Get-AuthenticodeSignature "${{ github.workspace }}\dist\PhotoFlow-Setup-${{ steps.version.outputs.version }}.exe"
+          if ($signature.Status -ne 'Valid') {
+            Write-Error "Authenticode verification failed: $($signature.Status)"
+            exit 1
+          }
+        shell: powershell
+
+      - name: Clean Tree Guard
+        run: |
+          # The stamped _version.py is the only change the build may leave.
+          $status = git status --porcelain -- . ":(exclude)src/photoflow/_version.py"
+          if ($status) {
+            Write-Error "Working tree is dirty"
+            exit 1
+          }
+        shell: powershell
+
+      - name: Assert Report
+        run: |
+          import json, sys, os
+
+          report_file = 'self-test-report.json'
+          if not os.path.exists(report_file):
+              sys.exit('No JSON report found')
+
+          with open(report_file, 'r', encoding='utf-8') as f:
+              report = json.load(f)
+
+          assert report.get('schema') == 2, f"Schema mismatch: {report.get('schema')}"
+          assert report.get('frozen') is True, "Not frozen"
+          assert report.get('platform_name') == 'windows', "Not windows platform"
+
+          checks = report.get('checks', [])
+          check_names = {c['name'] for c in checks}
+          expected = {
+              'qt_import', 'core_imports', 'qapplication', 'platform_plugin',
+              'window_construct', 'window_render', 'vendored_closure',
+              'vendor_root_contained', 'onefile_layout', 'licenses_present',
+              'config_path_resolved', 'dashboard_render', 'needs_review_view',
+              'browser_render', 'browser_preview', 'browser_filter', 'browser_inspector',
+              'dashboard_variants', 'browser_correction', 'dashboard_classify',
+              'browser_batch', 'browser_consolidate', 'browser_albums', 'browser_search', 'providers_page',
+              'suggestions_page', 'compare_page'
+          }
+          missing = expected - check_names
+          if missing:
+              sys.exit(f'Missing checks in report: {missing}')
+
+          if not report.get('ok'):
+              sys.exit(f'Self-test failed: {report.get("failed")}')
+
+          print("All assertions passed")
+        shell: python
+
+      - name: Release and Publish
+        id: publish
+        run: |
+          $tag = "${{ steps.version.outputs.tag }}"
+          $exePath = "dist\PhotoFlow.exe"
+          $setupPath = "dist\PhotoFlow-Setup-${{ steps.version.outputs.version }}.exe"
+
+          if (-not (Test-Path $exePath)) {
+            Write-Error "Executable not found at $exePath"
+            exit 1
+          }
+
+          $sha256 = (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $setupSha256 = (Get-FileHash -Path $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+
+          $notes = @"
+          Source commit: ${{ github.sha }}
+          PhotoFlow-Setup-${{ steps.version.outputs.version }}.exe SHA-256: $setupSha256
+          PhotoFlow.exe SHA-256: $sha256
+
+          ## Licence and Source Code
+          PhotoFlow contains LGPL v3 components (PySide6/Qt). See the Licences tab in the application for full details.
+          The Qt libraries are dynamically linked and loaded at runtime from the unpacked executable.
+          Source code for PySide6 and Qt can be obtained from their respective publishers.
+
+          ## Installation and Execution
+          Download PhotoFlow-Setup-${{ steps.version.outputs.version }}.exe to install or upgrade PhotoFlow. PhotoFlow.exe is the portable option.
+
+          Signing: Both downloads are Authenticode-signed. Windows SmartScreen may still show a reputation prompt for a newly signed publisher for a while; if it does, click "More info" and then "Run anyway" after checking the file hash above.
+
+          Cold unpack wait instruction: On the first launch, the single-file executable extracts its contents to a temporary directory. Please wait a moment for the application to appear rather than launching a second copy.
+          "@
+
+          Set-Content -Path release-notes.md -Value $notes -Encoding utf8
+
+          gh release create "$tag" "$setupPath" "$exePath#PhotoFlow.exe" --target "${{ github.sha }}" --title "$tag" --notes-file release-notes.md
+
+          echo "sha256=$sha256" >> $env:GITHUB_OUTPUT
+          echo "setup_sha256=$setupSha256" >> $env:GITHUB_OUTPUT
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: powershell
+
+      - name: Verify Published Asset
+        run: |
+          $tag = "${{ steps.version.outputs.tag }}"
+          $expected = @{
+            "PhotoFlow.exe" = "${{ steps.publish.outputs.sha256 }}"
+            "PhotoFlow-Setup-${{ steps.version.outputs.version }}.exe" = "${{ steps.publish.outputs.setup_sha256 }}"
+          }
+          $assets = (gh release view "$tag" --json assets | ConvertFrom-Json).assets
+          if ($LASTEXITCODE -ne 0 -or $assets.Count -ne 2) { throw "Expected two release assets" }
+          mkdir dl_dir
+          foreach ($name in $expected.Keys) {
+            if (@($assets | Where-Object { $_.name -eq $name }).Count -ne 1) { throw "Missing asset $name" }
+            gh release download "$tag" -D dl_dir -p "$name"
+            if ($LASTEXITCODE -ne 0) { throw "Download failed: $name" }
+            $actual = (Get-FileHash -Path "dl_dir\$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected[$name]) { throw "Hash mismatch for $name" }
+            echo "Verified published $name SHA-256: $actual" >> $env:GITHUB_STEP_SUMMARY
+          }
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: powershell

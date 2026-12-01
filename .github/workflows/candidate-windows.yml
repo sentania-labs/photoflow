@@ -1,0 +1,83 @@
+name: Windows onefile check
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    # A normal run is 4 to 5 minutes. A hang should fail in minutes, not hold
+    # a paid Windows runner for an hour.
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: |
+          python -m pip install --upgrade pip
+          pip install '.[gui,build,faces]'
+        shell: powershell
+
+      # Before the candidate is built, a controlled authenticated source has
+      # to reach both the immediate and deferred diagnostic records. An
+      # authentication-only artifact fails here instead of looking like a
+      # successful run that found nothing.
+      - name: Diagnose acceptance gate
+        run: python tools/diagnose_acceptance.py
+        shell: powershell
+
+      - name: Build artifact
+        timeout-minutes: 10
+        run: |
+          ./tools/build_windows_artifact.ps1 `
+            -ExpectedSha "${{ github.event.pull_request.head.sha }}" `
+            -Repository "${{ github.repository }}" `
+            -RunId "${{ github.run_id }}" `
+            -RunAttempt "${{ github.run_attempt }}"
+        shell: powershell
+
+      # What the shell reads for the exe's icon: the first icon group, its
+      # sizes, and that every image is present. The listing lands in the log.
+      - name: Check the exe icon resources
+        timeout-minutes: 2
+        run: python tools/check_exe_icon.py dist/PhotoFlow.exe
+        shell: powershell
+
+      # Bounded on purpose: this step normally takes under a minute. A silent
+      # install that stops answering used to leave the job running (and a
+      # paid runner held) for an hour; now each process has its own timeout
+      # in the script and the step has this outer one.
+      - name: Build and exercise installer
+        timeout-minutes: 10
+        run: |
+          choco install innosetup --version=6.7.1 --allow-downgrade --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=0.0.0 tools/installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./tools/exercise_installer.ps1 -SetupPath "$PWD\dist\PhotoFlow-Setup-0.0.0.exe"
+        shell: powershell
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhotoFlow-Windows
+          if-no-files-found: error
+          path: |
+            dist\PhotoFlow.exe
+            dist\PhotoFlow-Setup-0.0.0.exe
+            self-test-report.json

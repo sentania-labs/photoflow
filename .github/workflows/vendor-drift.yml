@@ -1,0 +1,27 @@
+name: Vendor drift
+
+on:
+  schedule:
+    - cron: "17 13 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-upstream-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check upstream tags and releases
+        shell: bash
+        run: |
+          set +e
+          python3 tools/check_upstream_tags.py
+          status=$?
+          set -e
+          if [ "$status" -eq 2 ]; then
+            echo "::warning::Upstream was unavailable, so no drift conclusion was made."
+            exit 0
+          fi
+          exit "$status"

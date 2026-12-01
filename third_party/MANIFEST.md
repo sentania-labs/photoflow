@@ -1,0 +1,115 @@
+# Vendored icloudpd source manifest
+
+- Upstream: https://github.com/icloud-photos-downloader/icloud_photos_downloader
+- Commit: `47039b6ec264f03ec55083eb8d8d6063a1d8f4fa`
+- Tag: `v1.34.0`
+- Retrieved: 2026-11-26
+- License: MIT, copied unchanged to `third_party/LICENSE.md`
+
+Included from upstream `src/` (one file carries the local patch below): the complete top-level package trees
+`pyicloud_ipd`, `foundation`, and `icloudpd`. These form the verified import
+closure required by `pyicloud_ipd`; their absolute imports require all three
+to remain top-level packages. The full `icloudpd` package includes its server
+templates and static resources so the package tree remains unchanged.
+
+Deliberately excluded: upstream tests, documentation, starters, build and
+release configuration, repository metadata, and all other non-package files.
+They are not part of the runtime import closure. The upstream license is the
+only copied file outside those three package trees.
+
+One local patch is applied, to `third_party/pyicloud_ipd/services/photos.py`
+only: upstream pull request #1495 (merged to upstream master on 2026-11-23, in
+no release tag yet), applied as published. It lets the opt-in
+`ignore_indexing_state` also continue past iCloud's FAILED "No index with
+requested name: CPLContainerRelation..." answers to the indexing check, and
+adds the `indexing_check_failed_on_missing_index` flag. PhotoFlow sets the
+option only for a download walk and treats every such walk as possibly partial
+(see `ICloudAdapter.enumerate_period`). Drop this patch, and this paragraph,
+when the vendored tree moves to a release that contains #1495.
+
+The same file carries a second, recording-only local patch: `PhotoLibrary` keeps
+every answer iCloud gave to the readiness question in `indexing_answers` (state,
+a fixed kind with no error text, UTC time) and attaches that list to the
+exception that ends a run on it, and `PhotoAlbum` counts the assets it skipped for
+want of a master record in `skipped_missing_master`. Neither changes what the
+client does or when it stops. Drop it only when PhotoFlow no longer records
+those answers.
+
+## SHA-256 checksums
+
+Each line covers one vendored file other than this self-referential manifest.
+
+```text
+bb04f6adb55cf312f3f5fefc559bf332bc8fb2bd680e309041449c18644ae385  third_party/LICENSE.md
+281e2d91ddbd2d24eb3039161d9d56b2f999b4adaeee821845b1b2d7977f2b76  third_party/foundation/__init__.py
+05a0a1b646332692222bcbbefbcf7b5557b6c0fe712cdf1cbc1dc109cabc81a1  third_party/foundation/core/__init__.py
+c41605b6d8c62cfa6ca017ee26959321045049f35f653edefa9f208db329bc37  third_party/foundation/core/optional/__init__.py
+22ecc763284af13e4e3d453ca9568bbc438deb063f48f00fc70a5e0e3a484c2f  third_party/foundation/http.py
+d69c9c21c57a2dcb6e73a43cbc36252fc9833e38301b33f570bdf2de9798fdd3  third_party/foundation/json.py
+fb63c6f86f63dc02c4709b03936f21d08b3e76ee562e2c280560096568174fb3  third_party/foundation/predicates.py
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  third_party/foundation/py.typed
+e508365c407cb1d0c3bfd9932607968bc01bc74fabce32f6747fb8abaf992fe8  third_party/foundation/string.py
+04e312715946caa3c2e3593df2bb609e52ba768728a56eaceb0fba1ef0ec5b1f  third_party/foundation/string_utils.py
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  third_party/icloudpd/__init__.py
+83f2d3707a2a5c3f73075970d6baefde51677142a3efecf96c602f8ef93e48a1  third_party/icloudpd/authentication.py
+603ca2a3592b8f4eb7fd360b17fda8ad94dbc9a8e93cbbc545c5de1b04493240  third_party/icloudpd/autodelete.py
+6bb9bc6e00a006e2837a5ca0d368e677d0a81bef20e2ee2f125f3387767f07c8  third_party/icloudpd/base.py
+92750da2e4cff064cc4824a2274cfc0ed7353ca14e93e34e9b4de7f177371a9e  third_party/icloudpd/cli.py
+4c3b28b20fd14db4377b860179c505470b3329873d6595342eed4ef12f71fc8e  third_party/icloudpd/config.py
+a31a1cce5afb05c6ee22ea058f294623a44d860e99e82401b3c8d3eaecee5cf5  third_party/icloudpd/constants.py
+e986776c112d0b98587a06b23f821daf586f39b0ef1b029bc0da7886c14e4450  third_party/icloudpd/counter.py
+7d8b8ec8324ebbba0a6803b1ea3d0f688196f576ec4124046b688772ce4b8901  third_party/icloudpd/download.py
+97d6efa37e32d425373757aefef8369188dc9779d4d8b9b7029dd9e154b4a3c3  third_party/icloudpd/email_notifications.py
+2988823c4e481934048da4fcadb0543d862fb674dd5e3dee97a2766042252ee5  third_party/icloudpd/exif_datetime.py
+846c8ea9ede4a8952526a742e7f4b76f8a95e377b936304da83035892b4bdadf  third_party/icloudpd/filename_policies.py
+b41123efb67b518a507ce2593b053371b9150be286ba765aeb7cd38869e1a1e4  third_party/icloudpd/log_level.py
+530428356e19bb48dc13bf6dc48f8790bd62b6ed53e8bec15ed878d089cb220b  third_party/icloudpd/logger.py
+5284ddd4d67594471bf8da2de2e8f9fd549223fe4e22cdbea3aec368dea60356  third_party/icloudpd/mfa_provider.py
+5f5ad809fa854e7b84c896ef0aa68244dfe96633ce1667092d588b4428f45cb8  third_party/icloudpd/password_provider.py
+0407f642191b8423b57b5e1390f31be1a0afdca5df0f4860f72e7d6cbcc3d075  third_party/icloudpd/paths.py
+242d5ab89ecbcd0a7e76bb216de0e06561d90e181f02378ed4d21bbfd7e14454  third_party/icloudpd/progress.py
+256c96ca8bdcca64b8e15968efb34a1170345ab361ba30116dddb73fa21fc2ec  third_party/icloudpd/prune.py
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  third_party/icloudpd/py.typed
+54aae778edfbd4218eb10d9d4a6344301abf81760312f328937844c41dbcfd76  third_party/icloudpd/server/__init__.py
+e670c73068b27d91e5dd45de3ee84b0d047d9dc3df051d4725e64b5f224d576e  third_party/icloudpd/server/static/bootstrap/5.3.3/css/bootstrap-grid.min.css
+bccc5372f902e0bcbb2e2013dc6f32132f44a53afb1607b849ccd6a74effa779  third_party/icloudpd/server/static/bootstrap/5.3.3/css/bootstrap-grid.rtl.min.css
+97cbede68a33bfde7c78c77d4c5b0f016825f4924af5829f6d54acf2672143ce  third_party/icloudpd/server/static/bootstrap/5.3.3/css/bootstrap-reboot.min.css
+ffc8e1f217043052b24ba8285aa9cdbbbb7713364f0867506603bab02908f2d2  third_party/icloudpd/server/static/bootstrap/5.3.3/css/bootstrap-reboot.rtl.min.css
+2b213dc5b28ef42b98c741d7a482a0b1622f5e401f213b62435ef68f6eb0991b  third_party/icloudpd/server/static/bootstrap/5.3.3/css/bootstrap-utilities.min.css
+18052e9ba163c10f07ad719aa054671d3a9040ba658d719abd3ee6057f04f6a5  third_party/icloudpd/server/static/bootstrap/5.3.3/css/bootstrap-utilities.rtl.min.css
+3c8f27e6009ccfd710a905e6dcf12d0ee3c6f2ac7da05b0572d3e0d12e736fc8  third_party/icloudpd/server/static/bootstrap/5.3.3/css/bootstrap.min.css
+879944ecd9bc4a4788a411c763137df6ca4fdd5b8614a97935982ca1c8a5ef39  third_party/icloudpd/server/static/bootstrap/5.3.3/css/bootstrap.rtl.min.css
+de040986d9a3ed89d5d5f9ad6d5727015e9e238c2cd13af8f1b55909386d0864  third_party/icloudpd/server/static/bootstrap/5.3.3/js/bootstrap.min.js
+7a9c5ed106bf256ce130d540f4c8754fb29aac0c983d395f0d2119f8aa45f51c  third_party/icloudpd/server/static/htmx/extensions/response-targets.min.js
+0fc57ba0e655504d282bb6ec1c3d89240cde9f2ce1c393d5b38a95c5bc6da875  third_party/icloudpd/server/static/htmx/v2.0.0/htmx.min.js
+ac4c71cc1b0d39bea6e9e08e49d3601642117677617cfe945fab8b78ef47e278  third_party/icloudpd/server/static/js/toast.js
+e4b889994234efb1940c9ae428208c194be04fa2a1621ffc9858ffb83ef556d2  third_party/icloudpd/server/static/manifest.json
+9496d7fa9b2161b596776dc82c751f22f146edd2e5e4f97feb37d47906167503  third_party/icloudpd/server/static/style/style.css
+09ff38a76fe49e863a78a583a7d9a41254324e0518e3d531e976fff4096ba866  third_party/icloudpd/server/templates/auth_error.html
+c267936d1073cbb8c57f3cb4e983b6e390e02ba058ff126bf435b7ec5df2ea46  third_party/icloudpd/server/templates/code.html
+f8eaea46337051cd99752418750aae9b53ab54693fbeb78fd5ef9ce78464f197  third_party/icloudpd/server/templates/code_submitted.html
+96dee9bf59a735a799760af2d292ab27e20fe4aa77319293c25abf4121d9fd21  third_party/icloudpd/server/templates/index.html
+bc7a6d7627880ac1490848c24913ebb608702d531da8b171f4e69eef9db76888  third_party/icloudpd/server/templates/no_input.html
+45196b5eea40fef5831e6ce8bf9aadd987382ecd5e953e5017c679407a424317  third_party/icloudpd/server/templates/password.html
+42fb54e7ed83a55ea61c93c72e053f53dd2802d8cc533e58462c69fe99fcc197  third_party/icloudpd/server/templates/password_submitted.html
+07591a128e4caeae287b8623f366a807511cd488f5379bdd89d8fc41421bba5f  third_party/icloudpd/server/templates/status.html
+e869ce16e316a7945e672ad9378884a8fa968ce4d312e98e679ae0ba15ed551d  third_party/icloudpd/status.py
+68b39683afdf4c5ce4bdab13594560663c440b599541d9ac00022612b1699bc6  third_party/icloudpd/string_helpers.py
+c619f72cb32f52cf9b05dc3517c8c275cf29a240197c23a10ed81675d74015d4  third_party/icloudpd/xmp_sidecar.py
+d48667e470df0ddf7f04d040a548a1f36ada8b7b0759b89fa689076058bc6f50  third_party/pyicloud_ipd/__init__.py
+ffc02fd0379c36daa2a962e9a97500009d4e549b99ec9fdc459a51e4556b6608  third_party/pyicloud_ipd/asset_version.py
+95e3ef7f1166a6a3c196c898f3d1bc2a5d00f519be4baa13637b5c66247092a5  third_party/pyicloud_ipd/base.py
+4f17f01f6aa2e8854e606c36ee9204c0899e4633669bb9338e26fa1109ca7eaf  third_party/pyicloud_ipd/cmdline.py
+1ba18a0d0f9c5f5e62d52580887134d54e1877778d84ac73eb04be4f8805ea00  third_party/pyicloud_ipd/exceptions.py
+13bf22d389991c73ccfadeac8ba58783e5bd0c3871d69d667e1e6d76df459cf6  third_party/pyicloud_ipd/file_match.py
+23e95852d47f64f0cc2cba030cd6cc2b6a511c0892e639c4868ccfef80956958  third_party/pyicloud_ipd/item_type.py
+8cce0b54937a8bd6e22e3fbac73294f9885706b6bac6934109c2dcbab69f93c3  third_party/pyicloud_ipd/live_photo_mov_filename_policy.py
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  third_party/pyicloud_ipd/py.typed
+00e9c7c6c18097c53cd11260c067525eda4c76bc430166d181e82a7d0a41998d  third_party/pyicloud_ipd/raw_policy.py
+9223b8db086f88be49cbda5c2bf7f0e9d4a922faea93cb86a4c7a760639e8abd  third_party/pyicloud_ipd/services/__init__.py
+ed731d23cce58fb42d5721b6b4a796a26d273f3344f294f00bed2ef06f104872  third_party/pyicloud_ipd/services/photos.py
+d7a4b0c5f7b309af53609171c86080b5ce264591dbd43d5a281b67d97f179e4c  third_party/pyicloud_ipd/session.py
+3daeb04f86af80276b3cab7602ae2d741e5928819e465c9548ceeba22ce7c0cb  third_party/pyicloud_ipd/sms.py
+b58170947307c663d868cf4379a0d5bce1ad90ac9953e9f93c49de14316a89c0  third_party/pyicloud_ipd/utils.py
+f15555eef05ccd7c8cf4f6410832046c69a1464f45605356b7493b376fc16f5a  third_party/pyicloud_ipd/version_size.py
+```
