@@ -1,4 +1,0 @@
-# The box each prefix covers, in degrees: prefix, how many numbered zones it carries, then west, south, east, north. Prefixes are `E` for the world band, `P` for the north polar cap and `N` for the south cap; the cap rows come before the band, so a latitude of exactly 66.5 belongs to a cap.
-E,27,-180,-66.5,180,66.5
-P,2,-180,66.5,180,90
-N,2,-180,-90,180,-66.5

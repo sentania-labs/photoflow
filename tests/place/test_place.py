@@ -129,6 +129,7 @@ def stage(
     live: dict[str, bytes] | None = None,
     filenames: dict[str, str] | None = None,
     asset_dates: dict[str, datetime] | None = None,
+    period_spec: str = "2025-04",
     sink=None,
 ):
     """Import one asset per entry of `files` (asset id to bytes), with optional MOV halves."""
@@ -157,7 +158,7 @@ def stage(
         # first file placed" then interrupts a different file from run to run.
         replace(config, download_workers=1),
         account_name=account,
-        period_spec="2025-04",
+        period_spec=period_spec,
         limit=None,
         full_inventory=False,
         sink=sink or RecordingSink(),
@@ -1338,3 +1339,39 @@ def test_stop_inside_copy_finishes_verify_delete_catalog_and_audit(config, catal
     assert report.status is RunStatus.OK
     assert len(library_files(config)) == 2
     assert not staging_files(config)
+
+
+@pytest.mark.parametrize('kind', ['jpeg', 'heic', 'mov', 'live'])
+def test_gps_abroad_files_under_capture_local_day(config, catalog, kind):
+    """Paris July 1 00:30 is June 30 at home. Bytes, catalog and path agree."""
+    config = replace(config, name_format="{date}-{time}-{id}")
+    instant = datetime(2025, 6, 30, 22, 30, tzinfo=UTC)
+    still = tiff_bytes(datetime_original='2025:07:01 00:30:00',
+                       position=(48.85, 2.35),
+                       content_identifier='synthetic-trip' if kind == 'live' else None)
+    video = mov_bytes(
+        mvhd_seconds=int((instant - datetime(1904, 1, 1, tzinfo=UTC)).total_seconds()),
+        location='+48.8500+002.3500/',
+        content_identifier='synthetic-trip' if kind == 'live' else None,
+    )
+    data = video if kind == 'mov' else jpeg_bytes(still) if kind == 'jpeg' else heic_bytes(still)
+    filename = 'TRIP.mov' if kind == 'mov' else 'TRIP.jpg' if kind == 'jpeg' else 'TRIP.heic'
+    stage(config, catalog, {'trip': data}, filenames={'trip': filename},
+          asset_dates={'trip': instant}, live={'trip': video} if kind == 'live' else None,
+          period_spec='2025-06')
+    report = dates(config, catalog)
+    assert report.conflict == 0
+    rows = catalog.dates_for_account('primary')
+    assert len(rows) == (2 if kind == 'live' else 1)
+    assert all(r.confidence == 'high' for r in rows)
+    assert all(r.chosen == '2025-07-01T00:30:00' for r in rows)
+    report, _, _ = place(config, catalog)
+    assert report.held == 0
+    placed = library_files(config)
+    assert len(placed) == (2 if kind == 'live' else 1)
+    assert all(p.relative_to(config.library_root).parts[:2] == ('2025', '07') for p in placed)
+    assert all(p.name.startswith('20250701-003000-') for p in placed)
+    assert data in [p.read_bytes() for p in placed]
+    # A normal dates rerun does not revisit decisions or move already filed bytes.
+    assert dates(config, catalog).decided == 0
+    assert library_files(config) == placed

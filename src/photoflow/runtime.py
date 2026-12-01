@@ -216,6 +216,11 @@ def read_license_notice() -> str:
         f"\n\n{'=' * 70}\n{LGPL_TEXT_RESOURCE}\n{'=' * 70}\n\n{lgpl_text.rstrip()}"
     )
 
+    zone_licenses = resource_path("licenses/tzfpy")
+    for candidate in sorted(zone_licenses.glob("*")):
+        if candidate.is_file():
+            parts.append(f"\n\n{candidate.name}\n\n{candidate.read_text(encoding='utf-8').rstrip()}")
+
     for name in LICENSE_TEXT_RESOURCES:
         candidate = resource_path(name)
         try:

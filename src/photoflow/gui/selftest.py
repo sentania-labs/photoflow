@@ -44,6 +44,7 @@ REQUIRED_CORE_MODULES = (
     "photoflow.consolidate",
     "photoflow.faces",
     "photoflow.suggest",
+    "photoflow.zones",
 )
 
 
@@ -247,6 +248,18 @@ def _check_packaging(report: _Report) -> None:
         report.record("licenses_present", True, f"loaded {len(notice)} characters")
     except Exception as exc:  # noqa: BLE001
         report.record("licenses_present", False, f"{type(exc).__name__}: {exc}")
+
+    # Exercise the native lookup and tzdata inside the frozen artifact too.
+    try:
+        from datetime import datetime, timedelta
+        from photoflow.zones import zone_at
+
+        paris = zone_at(48.85, 2.35)
+        works = (paris.key == "Europe/Paris" and
+                 datetime(2025, 7, 1, tzinfo=paris).utcoffset() == timedelta(hours=2))
+        report.record("gps_timezone", works, "Paris boundary and summer offset")
+    except Exception as exc:  # noqa: BLE001
+        report.record("gps_timezone", False, f"{type(exc).__name__}: {exc}")
 
     # -- the config resolves somewhere durable -----------------------------
     #
