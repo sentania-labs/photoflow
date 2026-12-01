@@ -184,9 +184,12 @@ def test_full_licence_texts_are_appended_when_they_ship(frozen) -> None:
     (frozen / "licenses" / "LGPL-3.0.txt").write_text(
         "GNU LESSER GENERAL PUBLIC LICENSE Version 3", encoding="utf-8"
     )
+    (frozen / "licenses" / "tzfpy").mkdir()
+    (frozen / "licenses" / "tzfpy" / "LICENSE.txt").write_text("tzfpy MIT text", encoding="utf-8")
 
     notice = runtime.read_license_notice()
     assert "PySide6 is LGPL." in notice
+    assert "tzfpy MIT text" in notice
     assert "GNU LESSER GENERAL PUBLIC LICENSE Version 3" in notice
 
 
@@ -202,6 +205,8 @@ def test_the_optional_gpl_text_is_appended_when_it_ships(frozen) -> None:
     (frozen / "licenses" / "LGPL-3.0.txt").write_text(
         "GNU LESSER GENERAL PUBLIC LICENSE Version 3", encoding="utf-8"
     )
+    (frozen / "licenses" / "tzfpy").mkdir()
+    (frozen / "licenses" / "tzfpy" / "LICENSE.txt").write_text("tzfpy MIT text", encoding="utf-8")
     (frozen / "licenses" / "GPL-3.0.txt").write_text(
         "GNU GENERAL PUBLIC LICENSE Version 3", encoding="utf-8"
     )
@@ -231,6 +236,31 @@ def test_an_empty_full_lgpl_text_is_also_a_failure(frozen) -> None:
     (frozen / "NOTICE.md").write_text("# Notices\n\nPySide6 is LGPL.\n", encoding="utf-8")
     (frozen / "licenses").mkdir()
     (frozen / "licenses" / "LGPL-3.0.txt").write_text("   \n", encoding="utf-8")
+
+    with pytest.raises(runtime.LicenseResourceMissing):
+        runtime.read_license_notice()
+
+
+def _shipped_with_lgpl(frozen) -> None:
+    (frozen / "NOTICE.md").write_text("# Notices\n\nPySide6 is LGPL.\n", encoding="utf-8")
+    (frozen / "licenses").mkdir()
+    (frozen / "licenses" / "LGPL-3.0.txt").write_text(
+        "GNU LESSER GENERAL PUBLIC LICENSE Version 3", encoding="utf-8"
+    )
+
+
+def test_missing_zone_lookup_licences_raise(frozen) -> None:
+    _shipped_with_lgpl(frozen)
+    (frozen / "licenses" / "tzfpy").mkdir()
+
+    with pytest.raises(runtime.LicenseResourceMissing):
+        runtime.read_license_notice()
+
+
+def test_an_unreadable_zone_lookup_licence_raises_the_contract_error(frozen) -> None:
+    _shipped_with_lgpl(frozen)
+    (frozen / "licenses" / "tzfpy").mkdir()
+    (frozen / "licenses" / "tzfpy" / "LICENSE.txt").write_bytes(b"\xff\xfe\x00bad")
 
     with pytest.raises(runtime.LicenseResourceMissing):
         runtime.read_license_notice()
