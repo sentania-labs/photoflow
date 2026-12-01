@@ -1,12 +1,11 @@
 """Offline coordinate-to-zone lookup over the bundled tables in `data/`.
 
-`[period] timezone` is the configured zone: the clock the owner reads. A photo
-whose EXIF carries a GPS position and a zoneless wall clock has better evidence
-than that: the position says which zone the clock was showing, and that is the
-one whose date and day are right for the file. This module is that fallback,
-with no network call.
+`[period] timezone` is the configured zone: the clock the owner reads. When it
+leaves a photo's zoneless wall clock ambiguous, the photo's own GPS position
+says which zone the clock was showing. This module is that fallback, with no
+network call.
 
-Three tables, each with a `#` comment line first, all read from the package by
+Two tables, each with a `#` comment line first, all read from the package by
 `importlib.resources`.
 
 `data/zones_geometry.csv` is the bounds table, one row per prefix: the prefix,
@@ -24,10 +23,6 @@ two hours its own stations keep. A whole hour is 15 degrees of longitude, which
 is the rate the ladder runs at, and each cap's pair is its own two hours read
 off its rows: the north cap -11 and -10, the south cap +00 and +01.
 
-`data/zones.csv` is the regional table: one row per named zone, its name, its
-standard UTC offset in minutes and its standard abbreviation, then the same
-pair as a July sample.
-
 So `zone_at` answers a name (`E13` on the equator, `P01` at the North Pole) by
 finding the row whose box holds the position and the ladder row of the
 longitude's hour, and `offset_for` gives the pair that name carries. The whole
@@ -44,18 +39,6 @@ __all__ = ["offset_for", "zone_at"]
 
 #: The month each table's second pair is sampled in: a July noon.
 _SUMMER_MONTH = 7
-
-
-@lru_cache(maxsize=1)
-def _regional() -> dict[str, tuple[int, str, int, str]]:
-    """`{name: (standard minutes, standard abbreviation, daylight minutes, daylight abbreviation)}`."""
-    path = files("photoflow").joinpath("data/zones.csv")
-    with path.open(encoding="utf-8", newline="") as stream:
-        return {
-            row[0]: (int(row[1]), row[2], int(row[3]), row[4])
-            for row in csv.reader(stream)
-            if row and not row[0].startswith("#")
-        }
 
 
 @lru_cache(maxsize=1)
@@ -119,15 +102,12 @@ def zone_at(latitude: float, longitude: float) -> str | None:
 def offset_for(name: str, moment: str = "2026-01-02T12:00:00+00:00") -> tuple[int, str] | None:
     """`(offset minutes, abbreviation)` for one bundled name at one instant, or None.
 
-    `name` is a name from either table, numbered (`E13`, `P01`, `N02`) or
-    regional (`America/Chicago`). For both, before July the standard pair
-    applies and from July the daylight one; that is what the tables' columns
-    say. None when no table lists the name.
+    `name` is a numbered name (`E13`, `P01`, `N02`). Before July the standard
+    pair applies and from July the daylight one; that is what the table's
+    columns say. None when the table does not list the name.
     """
     summer = _month(moment) >= _SUMMER_MONTH
     row = _numbered().get(name)
-    if row is None:
-        row = _regional().get(name)
     if row is None:
         return None
     return (row[2], row[3]) if summer else (row[0], row[1])

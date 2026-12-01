@@ -15,16 +15,16 @@ distribution: https://www.naturalearthdata.com/about/terms-of-use/.
 
 ## IANA time zone database (the bundled zone table)
 
-The three zone tables under `src/photoflow/data/` (`zones.csv`,
-`zones_numbered.csv`, `zones_geometry.csv`) are derived from the IANA time zone
+The two zone tables under `src/photoflow/data/` (`zones_numbered.csv`,
+`zones_geometry.csv`) are derived from the IANA time zone
 database as the Python standard library's `zoneinfo` reports it for this build.
 The IANA database is published under the two-clause BSD-style licence in the
 `LICENSE` file of its source distribution, which is compatible with MIT
 distribution and requires only that the copyright notice and licence terms
 accompany copies of the data. The tables carry the numbers, not the file: each
 row names the offset in minutes and the abbreviation at one January and one July
-noon, and the geometry row names the box, so the three files together are 4.0
-kilobytes (uncompressed; 4008 bytes), against the 366 kilobytes of the town list
+noon, and the geometry row names the box, so the two files together are under
+2 kilobytes (uncompressed), against the 366 kilobytes of the town list
 next to them. The Windows installer compresses its contents, so what they add to
 `PhotoFlow.exe` is under a kilobyte.
 

@@ -168,9 +168,10 @@ def is_ambiguous_zone(confidence: str, note: str | None) -> bool:
     return confidence == CONFIDENCE_MEDIUM and bool(note) and AMBIGUOUS_ZONE_NOTE in (note or "")
 
 
-#: The note suffix a `medium` carries when the photo's own GPS position named
-#: its zone (see `photoflow.zones`). The offset is the position's, not the
-#: configured zone's, so `is_ambiguous_zone` reads a different phrase here.
+#: The note suffix a `high` carries when the configured zone left a pair
+#: ambiguous and the photo's own GPS position (see `photoflow.zones`) is the
+#: zone that reconciled it. The offset is the position's, not the configured
+#: zone's.
 GPS_ZONE_NOTE = "offset read from this photo's GPS position"
 
 
@@ -1057,21 +1058,43 @@ def decide_date(
     clock without an offset is read in. None means no such evidence: a
     naive candidate can then conflict with an instant but never agree
     with one. `position` is the file's own GPS pair, when its EXIF carries
-    one: it stands in for `zone` for this file, because the position says
-    what the camera's clock was showing where it was, while the configured
-    zone is the owner's word for the camera that usually wrote the file. A
-    position is used only for a pair that is otherwise ambiguous, so a
-    decision the configured zone already settled is untouched.
+    one. It is a fallback: the candidates are compared in `zone` first, and
+    a decision that settles as `high` is returned untouched. Only when it
+    does not is the position's zone tried, read in the photo's own month,
+    and only an agreement under it replaces the configured decision, with
+    `GPS_ZONE_NOTE` and the position's offset. Anything else keeps the
+    configured zone's decision. The numbered table behind the position is
+    whole hours by construction, so a half-hour zone is not reconciled by it.
     """
+    if position is not None and _valid_position(position):
+        configured = decide_date(
+            candidates,
+            tolerance=tolerance,
+            content_identifier=content_identifier,
+            zone=zone,
+        )
+        if configured.confidence == CONFIDENCE_HIGH:
+            return configured
+        trusted_values = [
+            c.value for c in _primaries(candidates) if c.source in TRUSTED_SOURCES
+        ]
+        if len(trusted_values) < 2:
+            return configured
+        located = _gps_zone(*position, moment=trusted_values[0])
+        if located is None:
+            return configured
+        by_position = decide_date(
+            candidates,
+            tolerance=tolerance,
+            content_identifier=content_identifier,
+            zone=located,
+        )
+        if by_position.confidence != CONFIDENCE_HIGH:
+            return configured
+        return replace(by_position, note=f"{by_position.note}; {GPS_ZONE_NOTE} ({located.tzname(None)})")
     ordered = _ordered(candidates)
     primaries = _primaries(ordered)
     trusted = [c for c in primaries if c.source in TRUSTED_SOURCES]
-    from_gps = position is not None and _valid_position(position)
-    if from_gps:
-        # The photo's own position is the better evidence: it says what the
-        # camera's clock was showing where it was, while `zone` is the
-        # configured zone, the owner's word for his usual camera.
-        zone = _gps_zone(*position)  # type: ignore[misc]
 
     agreeing: dict[int, list[DateCandidate]] = {}
     ambiguous: list[tuple[DateCandidate, DateCandidate]] = []
@@ -1113,11 +1136,6 @@ def decide_date(
         # instant. Not a conflict, not agreement. One source's word.
         chosen = trusted[0]
         a, b = ambiguous[0]
-        tail = (
-            f"{AMBIGUOUS_ZONE_NOTE}"
-            if not from_gps
-            else f"{GPS_ZONE_NOTE} ({_gps_zone(*position) or 'unresolved'})"
-        )
         return DateDecision(
             confidence=CONFIDENCE_MEDIUM,
             chosen=chosen.value,
@@ -1127,24 +1145,18 @@ def decide_date(
             note=(
                 f"{chosen.source} {chosen.key} has no timezone; "
                 f"{a.source} {a.key} {a.value} and {b.source} {b.key} {b.value} "
-                f"{tail}"
+                f"{AMBIGUOUS_ZONE_NOTE}"
             ),
         )
     if len(trusted) == 1:
         chosen = trusted[0]
-        single_note = f"{chosen.source} {chosen.key} is the only trustworthy source"
-        if from_gps and not chosen.offset_known:
-            single_note = (
-                f"{single_note}; its zone is this photo's GPS position "
-                f"({_gps_zone(*position) or 'unresolved'})"
-            )
         return DateDecision(
             confidence=CONFIDENCE_MEDIUM,
             chosen=chosen.value,
             source=chosen.source,
             candidates=ordered,
             content_identifier=content_identifier,
-            note=single_note,
+            note=f"{chosen.source} {chosen.key} is the only trustworthy source",
         )
     weak = [c for c in primaries if c.source in (SOURCE_FILENAME, SOURCE_FILESYSTEM)]
     if weak:
@@ -1264,14 +1276,14 @@ def _valid_position(position: tuple[float, float]) -> bool:
     )
 
 
-def _gps_zone(latitude: float, longitude: float) -> tzinfo | None:
-    """The `tzinfo` the bundled zone table gives for one position; None when it has none."""
+def _gps_zone(latitude: float, longitude: float, *, moment: str) -> tzinfo | None:
+    """The `tzinfo` the bundled zone table gives for one position at one instant; None when it has none."""
     from photoflow.zones import offset_for, zone_at
 
     name = zone_at(latitude, longitude)
     if name is None:
         return None
-    found = offset_for(name)
+    found = offset_for(name, moment)
     if found is None:
         return None
     return timezone(timedelta(minutes=found[0]), found[1])

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import io
 from datetime import UTC, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from synthetic_media import heic_bytes, jpeg_bytes, tiff_bytes
 
@@ -19,6 +20,7 @@ from photoflow.cli import load_config, run_dates, run_download
 from photoflow.coverage import CoverageRecord
 from photoflow.icloud.fake import FakeSource, make_record_pair
 from photoflow.metadata import (
+    CONFIDENCE_CONFLICT,
     CONFIDENCE_HIGH,
     CONFIDENCE_MEDIUM,
     GPS_ZONE_NOTE,
@@ -124,14 +126,6 @@ def test_an_out_of_range_pair_is_no_answer_rather_than_a_crash():
     assert offset_for("Mars/Olympus Mons") is None
 
 
-def test_a_regional_name_answers_from_the_same_offset_table():
-    assert offset_for("America/Chicago") == (-360, "CST")
-    assert offset_for("America/Chicago", "2026-07-02T12:00:00+00:00") == (-300, "CDT")
-    # A quarter-hour zone is carried exactly, not rounded to a whole hour.
-    assert offset_for("Asia/Kathmandu") == (345, "+0545")
-    assert offset_for("Australia/Lord_Howe", "2026-07-02T12:00:00+00:00") == (630, "+1030")
-
-
 def test_an_unreadable_instant_falls_back_to_the_standard_pair():
     assert offset_for("E14", "not-a-date") == (60, "+01")
     assert offset_for("E14", "") == (60, "+01")
@@ -155,32 +149,58 @@ def _pair() -> list[DateCandidate]:
     ]
 
 
-def test_the_configured_zone_and_a_position_that_agree_with_it_reach_one_answer():
-    # The configured -06 reads this pair as one instant, and so does the
-    # position's own +09: 08:30 at +09 is 14:30Z. Both evidence paths reach
-    # the same chosen wall clock, at `high`, with the same "agrees with" note.
+def test_a_decision_the_configured_zone_settles_is_untouched_by_the_position():
+    # Chicago in July is -05: 12:00 there is 17:00Z, so the configured zone
+    # settles the pair at `high`. The position's own January-standard -06 would
+    # read the same wall clock as 18:00Z and call it ambiguous, so a position
+    # that overrode the configured zone would downgrade this file.
     candidates = [
-        DateCandidate(SOURCE_ICLOUD, "asset_date", "2026-01-02T14:30:00+00:00"),
-        DateCandidate(SOURCE_EXIF, "DateTimeOriginal", "2026-01-02 08:30:00"),
+        DateCandidate(SOURCE_ICLOUD, "asset_date", "2026-07-04T17:00:00+00:00"),
+        DateCandidate(SOURCE_EXIF, "DateTimeOriginal", "2026-07-04 12:00:00"),
     ]
-    configured = timezone(timedelta(hours=-6), "CST")
-    by_zone = decide_date(candidates, zone=configured)
-    by_position = decide_date(candidates, zone=configured, position=(35.68, 139.65))
+    chicago = ZoneInfo("America/Chicago")
+    by_zone = decide_date(candidates, zone=chicago)
+    by_position = decide_date(candidates, zone=chicago, position=(41.88, -87.63))
     assert by_zone.confidence == CONFIDENCE_HIGH
-    # A position always speaks for this file, so the pair is read in +09: an
-    # hour apart there, which is the ambiguous case, still the same wall clock.
-    assert by_position.confidence == CONFIDENCE_MEDIUM
-    assert by_position.chosen == by_zone.chosen == "2026-01-02 08:30:00"
-    assert GPS_ZONE_NOTE in by_position.note and by_position.note.endswith("(+09)")
-    assert year_month(by_position.chosen, timezone(timedelta(hours=-6), "CST")) == ("2026", "01")
-    assert offset_for("E22") == (540, "+09")
+    assert by_position == by_zone
+    assert GPS_ZONE_NOTE not in by_position.note
 
 
-def test_a_position_that_disagrees_with_the_configured_zone_gives_the_same_clock():
-    # 07:30 is the -05 reading of 14:30Z, so the configured -06 leaves the pair
-    # an hour apart; the position's +09 is the reading that reconciles them,
-    # which is the ambiguous case the fallback answers. The chosen wall clock
-    # is the file's own either way, and so is the folder.
+def test_a_position_that_reconciles_what_the_configured_zone_cannot_makes_it_agree():
+    # 09:00 at the position's -03 is 12:00Z; the configured +00 reads it as
+    # 09:00Z, three hours off, which is only the ambiguous case. The position
+    # is the zone that settles it, so the pair is `high` and the note carries
+    # the position's offset. Without the position it stays `medium`.
+    assert zone_at(*POSITION) == "E10" and offset_for("E10") == (-180, "-03")
+    candidates = [
+        DateCandidate(SOURCE_ICLOUD, "asset_date", "2026-02-02T12:00:00+00:00"),
+        DateCandidate(SOURCE_EXIF, "DateTimeOriginal", "2026-02-02 09:00:00"),
+    ]
+    configured = timezone(timedelta(hours=0), "+00")
+    assert decide_date(candidates, zone=configured).confidence == CONFIDENCE_MEDIUM
+    with_gps = decide_date(candidates, zone=configured, position=POSITION)
+    assert with_gps.confidence == CONFIDENCE_HIGH
+    assert with_gps.chosen == "2026-02-02 09:00:00"
+    assert GPS_ZONE_NOTE in with_gps.note and with_gps.note.endswith("(-03)")
+
+
+def test_a_position_reads_a_summer_photo_in_its_own_months_offset():
+    # The north cap keeps -11 in January and -09 in July. A July pair that is
+    # 09:00 at -09 against 18:00Z agrees only in the July column.
+    assert zone_at(80.0, -165.0) == "P01"
+    candidates = [
+        DateCandidate(SOURCE_ICLOUD, "asset_date", "2026-07-02T18:00:00+00:00"),
+        DateCandidate(SOURCE_EXIF, "DateTimeOriginal", "2026-07-02 09:00:00"),
+    ]
+    decision = decide_date(
+        candidates, zone=timezone(timedelta(0), "+00"), position=(80.0, -165.0)
+    )
+    assert decision.confidence == CONFIDENCE_HIGH
+    assert decision.note.endswith("(-09)")
+
+
+def test_a_position_that_does_not_reconcile_the_pair_leaves_the_configured_decision():
+    # 07:30 against 14:30Z: the configured -06 and the position's +09 both miss.
     candidates = [
         DateCandidate(SOURCE_ICLOUD, "asset_date", "2026-01-02T14:30:00+00:00"),
         DateCandidate(SOURCE_EXIF, "DateTimeOriginal", "2026-01-02 07:30:00"),
@@ -190,31 +210,17 @@ def test_a_position_that_disagrees_with_the_configured_zone_gives_the_same_clock
     by_position = decide_date(candidates, zone=configured, position=(35.68, 139.65))
     assert by_zone.confidence == CONFIDENCE_MEDIUM
     assert "agree only under an offset other than the configured timezone" in by_zone.note
-    assert by_position.confidence == CONFIDENCE_MEDIUM
-    assert by_position.chosen == by_zone.chosen == "2026-01-02 07:30:00"
-    assert GPS_ZONE_NOTE in by_position.note and by_position.note.endswith("(+09)")
-    assert year_month(by_position.chosen, timezone(timedelta(minutes=540), "+09")) == (
-        "2026",
-        "01",
-    )
+    assert by_position == by_zone
 
 
-def test_a_gps_position_that_names_the_zone_makes_the_pair_agree():
-    # In a 0-offset world the pair is an hour apart, so the configured zone
-    # cannot decide; the position's own -03 can, since 11:00 at -03 is 12:00Z,
-    # and the note carries that offset. -41.875 is 3 hours of longitude from
-    # the meridian, so the world's ladder answers its -03 row.
-    assert offset_for("E10") == (-180, "-03")
-    assert zone_at(*POSITION) == "E10"
-    configured = timezone(timedelta(hours=0), "+00")
-    with_gps = decide_date(_pair(), zone=configured, position=POSITION)
-    assert with_gps.chosen == "2026-02-02 11:00:00"
-    assert GPS_ZONE_NOTE in with_gps.note and with_gps.note.endswith("(-03)")
-    # In this table the numbered rows carry no daylight shift, so the same
-    # pair in the -03 world reads as the standard pair, still medium.
-    agreed = decide_date(_pair(), zone=timezone(timedelta(minutes=-180), "-03"))
-    assert agreed.chosen == "2026-02-02 11:00:00"
-    assert GPS_ZONE_NOTE not in agreed.note
+def test_a_pair_no_offset_reconciles_stays_a_conflict_with_a_position():
+    candidates = [
+        DateCandidate(SOURCE_ICLOUD, "asset_date", "2026-02-02T12:00:00+00:00"),
+        DateCandidate(SOURCE_EXIF, "DateTimeOriginal", "2026-02-02 09:07:00"),
+    ]
+    decision = decide_date(candidates, zone=timezone(timedelta(0), "+00"), position=POSITION)
+    assert decision.confidence == CONFIDENCE_CONFLICT
+    assert GPS_ZONE_NOTE not in decision.note
 
 
 def test_a_position_abroad_files_the_photo_under_its_local_day():
@@ -227,6 +233,7 @@ def test_a_position_abroad_files_the_photo_under_its_local_day():
     decision = decide_date(
         candidates, zone=timezone(timedelta(hours=-6), "CST"), position=position
     )
+    assert decision.confidence == CONFIDENCE_HIGH and GPS_ZONE_NOTE in decision.note
     assert decision.chosen == "2026-01-02 23:30:00"
     assert offset_for("E22") == (540, "+09")
     # The folder follows the local day: read in the place's own zone, the wall
@@ -248,9 +255,10 @@ def test_the_position_moves_a_day_across_the_local_midnight():
             DateCandidate(SOURCE_EXIF, "DateTimeOriginal", "2026-01-03 01:30:00"),
         ],
         zone=timezone(timedelta(0), "+00"),
-        position=(41.0, 29.0),  # 30E-ish, the +02/+03 country
+        position=(41.0, 44.0),  # 44E rounds to the 3rd hour east
     )
     assert east.chosen == "2026-01-03 01:30:00"
+    assert east.confidence == CONFIDENCE_HIGH and east.note.endswith("(+03)")
     assert year_month(east.chosen, timezone(timedelta(minutes=180), "+03")) == ("2026", "01")
     # The same instant one hour later has passed midnight in +03 and not in -12,
     # so the two bands number the day apart and each file keeps its own.
@@ -279,14 +287,14 @@ def test_a_position_outside_the_table_leaves_the_configured_zone_in_charge():
     assert GPS_ZONE_NOTE not in decision.note
 
 
-def test_a_single_trusted_source_names_the_zone_the_position_gave():
+def test_a_single_trusted_source_has_nothing_for_the_position_to_reconcile():
     candidates = [DateCandidate(SOURCE_EXIF, "DateTimeOriginal", "2026-02-02 11:00:00")]
     decision = decide_date(
         candidates, zone=timezone(timedelta(hours=0), "UTC"), position=(28.4, 84.1)
     )
     assert decision.confidence == CONFIDENCE_MEDIUM
     assert decision.chosen == "2026-02-02 11:00:00"
-    assert "GPS position (+06)" in decision.note
+    assert decision.note == decide_date(candidates, zone=timezone(timedelta(hours=0), "UTC")).note
 
 
 def test_a_candidate_that_already_carries_an_offset_is_untouched_by_the_position():
@@ -324,7 +332,7 @@ def test_a_file_with_no_gps_leaves_the_position_pair_none():
 # ----------------------------------------------------------------------
 
 
-def test_the_pass_files_a_photo_whose_clock_the_position_explains(tmp_path) -> None:
+def test_the_pass_leaves_a_photo_the_configured_zone_settles_alone(tmp_path) -> None:
     config, catalog = _stage_and_open(
         tmp_path,
         {"9001": jpeg_bytes(tiff_bytes(datetime_original="2025:04:12 07:00:00", gps=True))},
@@ -332,11 +340,11 @@ def test_the_pass_files_a_photo_whose_clock_the_position_explains(tmp_path) -> N
     report, _log = _pass(config, catalog)
     assert report.status.value == "ok"
     row = _date_row(catalog, "9001")
-    # 07:00 is not the -05 reading of noon UTC but the -03 one the position
-    # gives, and with the file's own zoneless clock the position is the only
-    # reading that makes the pair agree at all.
+    # 07:00 is the -05 (Chicago, April) reading of noon UTC, so the configured
+    # zone settles it and the position is never consulted.
     assert row.chosen == "2025-04-12T07:00:00"
-    assert GPS_ZONE_NOTE in row.note and row.note.endswith("(-03)")
+    assert row.confidence == "high"
+    assert GPS_ZONE_NOTE not in row.note
 
 
 def test_the_pass_uses_the_position_where_the_configured_zone_leaves_a_gap(
@@ -344,16 +352,16 @@ def test_the_pass_uses_the_position_where_the_configured_zone_leaves_a_gap(
 ) -> None:
     config, catalog = _stage_and_open(
         tmp_path,
-        {"9002": jpeg_bytes(tiff_bytes(datetime_original="2025:04:12 11:00:00", gps=True))},
+        {"9002": jpeg_bytes(tiff_bytes(datetime_original="2025:04:12 09:00:00", gps=True))},
     )
     report, _log = _pass(config, catalog)
     assert report.status.value == "ok"
     row = _date_row(catalog, "9002")
-    # 11:00 is neither of the two offsets around -41.875 degrees, so the
-    # position's own -03 is the reading that reconciles it with 12:00Z.
-    assert row.confidence == "medium"
+    # 09:00 is not the Chicago reading of 12:00Z but the -03 one the position
+    # gives, which is the only reading that makes the pair agree.
+    assert row.confidence == "high"
     assert GPS_ZONE_NOTE in row.note and row.note.endswith("(-03)")
-    assert row.chosen == "2025-04-12T11:00:00"
+    assert row.chosen == "2025-04-12T09:00:00"
 
 
 def test_the_same_wall_clock_without_a_position_keeps_the_configured_zone_note(
@@ -373,7 +381,7 @@ def test_the_same_wall_clock_without_a_position_keeps_the_configured_zone_note(
 def test_the_pass_answers_the_same_twice_over(tmp_path) -> None:
     config, catalog = _stage_and_open(
         tmp_path,
-        {"9004": jpeg_bytes(tiff_bytes(datetime_original="2025:04:12 11:00:00", gps=True))},
+        {"9004": jpeg_bytes(tiff_bytes(datetime_original="2025:04:12 09:00:00", gps=True))},
     )
     first, _ = _pass(config, catalog)
     again, _ = _pass(config, catalog)
