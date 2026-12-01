@@ -75,6 +75,7 @@ from datetime import UTC, datetime, timedelta, timezone, tzinfo
 __all__ = [
     "CONFIDENCES",
     "AMBIGUOUS_ZONE_NOTE",
+    "GPS_ZONE_NOTE",
     "CONFIDENCE_CONFLICT",
     "CONFIDENCE_HIGH",
     "CONFIDENCE_LOW",
@@ -165,6 +166,12 @@ AMBIGUOUS_ZONE_NOTE = "agree only under an offset other than the configured time
 def is_ambiguous_zone(confidence: str, note: str | None) -> bool:
     """Whether a decision is the ambiguous case: `medium` only because some other zone would fit."""
     return confidence == CONFIDENCE_MEDIUM and bool(note) and AMBIGUOUS_ZONE_NOTE in (note or "")
+
+
+#: The note suffix a `medium` carries when the photo's own GPS position named
+#: its zone (see `photoflow.zones`). The offset is the position's, not the
+#: configured zone's, so `is_ambiguous_zone` reads a different phrase here.
+GPS_ZONE_NOTE = "offset read from this photo's GPS position"
 
 
 # ----------------------------------------------------------------------
@@ -278,6 +285,11 @@ class FileMetadata:
     camera_model: str | None = None
     has_maker_note: bool = False
     has_gps: bool = False
+    #: The GPS position itself, decimal degrees (south and west negative), as
+    #: `camera_facts` read them: the two numbers `photoflow.zones` turns into a
+    #: zone when a date carries no offset. None pair when there is no GPS.
+    latitude: float | None = None
+    longitude: float | None = None
 
     @property
     def has_camera_facts(self) -> bool:
@@ -337,6 +349,8 @@ def read_metadata(data: bytes, *, filename: str | None = None) -> FileMetadata:
         camera_model=camera.model,
         has_maker_note=camera.has_maker_note,
         has_gps=camera.has_gps,
+        latitude=camera.latitude,
+        longitude=camera.longitude,
     )
 
 
@@ -1035,17 +1049,29 @@ def decide_date(
     tolerance: timedelta = DEFAULT_TOLERANCE,
     content_identifier: str | None = None,
     zone: tzinfo | None = None,
+    position: tuple[float, float] | None = None,
 ) -> DateDecision:
     """One decision from every candidate seen. See the module docstring.
 
     `zone` is the configured `[period] timezone`, the only evidence a wall
     clock without an offset is read in. None means no such evidence: a
     naive candidate can then conflict with an instant but never agree
-    with one.
+    with one. `position` is the file's own GPS pair, when its EXIF carries
+    one: it stands in for `zone` for this file, because the position says
+    what the camera's clock was showing where it was, while the configured
+    zone is the owner's word for the camera that usually wrote the file. A
+    position is used only for a pair that is otherwise ambiguous, so a
+    decision the configured zone already settled is untouched.
     """
     ordered = _ordered(candidates)
     primaries = _primaries(ordered)
     trusted = [c for c in primaries if c.source in TRUSTED_SOURCES]
+    from_gps = position is not None and _valid_position(position)
+    if from_gps:
+        # The photo's own position is the better evidence: it says what the
+        # camera's clock was showing where it was, while `zone` is the
+        # configured zone, the owner's word for his usual camera.
+        zone = _gps_zone(*position)  # type: ignore[misc]
 
     agreeing: dict[int, list[DateCandidate]] = {}
     ambiguous: list[tuple[DateCandidate, DateCandidate]] = []
@@ -1087,6 +1113,11 @@ def decide_date(
         # instant. Not a conflict, not agreement. One source's word.
         chosen = trusted[0]
         a, b = ambiguous[0]
+        tail = (
+            f"{AMBIGUOUS_ZONE_NOTE}"
+            if not from_gps
+            else f"{GPS_ZONE_NOTE} ({_gps_zone(*position) or 'unresolved'})"
+        )
         return DateDecision(
             confidence=CONFIDENCE_MEDIUM,
             chosen=chosen.value,
@@ -1096,18 +1127,24 @@ def decide_date(
             note=(
                 f"{chosen.source} {chosen.key} has no timezone; "
                 f"{a.source} {a.key} {a.value} and {b.source} {b.key} {b.value} "
-                f"{AMBIGUOUS_ZONE_NOTE}"
+                f"{tail}"
             ),
         )
     if len(trusted) == 1:
         chosen = trusted[0]
+        single_note = f"{chosen.source} {chosen.key} is the only trustworthy source"
+        if from_gps and not chosen.offset_known:
+            single_note = (
+                f"{single_note}; its zone is this photo's GPS position "
+                f"({_gps_zone(*position) or 'unresolved'})"
+            )
         return DateDecision(
             confidence=CONFIDENCE_MEDIUM,
             chosen=chosen.value,
             source=chosen.source,
             candidates=ordered,
             content_identifier=content_identifier,
-            note=f"{chosen.source} {chosen.key} is the only trustworthy source",
+            note=single_note,
         )
     weak = [c for c in primaries if c.source in (SOURCE_FILENAME, SOURCE_FILESYSTEM)]
     if weak:
@@ -1215,6 +1252,29 @@ def _ordered(candidates: Sequence[DateCandidate]) -> tuple[DateCandidate, ...]:
     rank = {source: i for i, source in enumerate(SOURCES)}
     # A stable sort: within one source the caller's order (its priority) holds.
     return tuple(sorted(candidates, key=lambda c: rank.get(c.source, len(SOURCES))))
+
+
+def _valid_position(position: tuple[float, float]) -> bool:
+    """Whether a pair is a usable GPS position for the bundled zone table."""
+    return (
+        position[0] is not None
+        and position[1] is not None
+        and -90.0 <= position[0] <= 90.0
+        and -180.0 <= position[1] <= 180.0
+    )
+
+
+def _gps_zone(latitude: float, longitude: float) -> tzinfo | None:
+    """The `tzinfo` the bundled zone table gives for one position; None when it has none."""
+    from photoflow.zones import offset_for, zone_at
+
+    name = zone_at(latitude, longitude)
+    if name is None:
+        return None
+    found = offset_for(name)
+    if found is None:
+        return None
+    return timezone(timedelta(minutes=found[0]), found[1])
 
 
 def _primaries(candidates: Sequence[DateCandidate]) -> list[DateCandidate]:

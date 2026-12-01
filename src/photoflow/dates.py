@@ -547,7 +547,11 @@ def decide_file(
         )
     )
     decision = decide_date(
-        candidates, tolerance=tolerance, content_identifier=meta.content_identifier, zone=zone
+        candidates,
+        tolerance=tolerance,
+        content_identifier=meta.content_identifier,
+        zone=zone,
+        position=_position(meta),
     )
     if meta.defects:
         note = "; ".join(meta.defects)
@@ -555,6 +559,13 @@ def decide_file(
     return FileDecision(
         copy=copy, decision=decision, kind=_CONTAINER_KINDS.get(meta.container, KIND_UNKNOWN)
     )
+
+
+def _position(meta) -> tuple[float, float] | None:
+    """The file's own GPS pair for the zone fallback, or None when the bytes name none."""
+    if meta.latitude is None or meta.longitude is None:
+        return None
+    return (meta.latitude, meta.longitude)
 
 
 def _shared_candidates(inventory) -> list[DateCandidate]:

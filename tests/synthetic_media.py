@@ -34,6 +34,22 @@ RATIONAL = 5
 UNDEFINED = 7
 
 
+def _rational_triplet(degrees: int, minutes: int, seconds: int, order: str) -> bytes:
+    """Three RATIONALs (degrees, minutes, seconds) as one EXIF value."""
+    return struct.pack(order + "IIIIII", degrees, 1, minutes, 1, seconds, 1)
+
+
+def _gps_entries(order: str) -> list[tuple[int, int, bytes]]:
+    """A GPS sub-IFD at 41°52′03″ N, 41°52′03″ W, as `camera_facts` reads it."""
+    degrees = _rational_triplet(41, 52, 3, order)
+    return [
+        (TAG_GPS_LATITUDE_REF, ASCII, b"N\x00"),
+        (TAG_GPS_LATITUDE, RATIONAL, degrees),
+        (TAG_GPS_LONGITUDE_REF, ASCII, b"W\x00"),
+        (TAG_GPS_LONGITUDE, RATIONAL, degrees),
+    ]
+
+
 def _ifd(entries: list[tuple[int, int, bytes]], ifd_offset: int, order: str) -> bytes:
     """One IFD at `ifd_offset` (relative to the TIFF start), values appended after it."""
     entries = sorted(entries)
