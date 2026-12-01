@@ -553,7 +553,7 @@ def decide_file(
         (meta.latitude, meta.longitude)
         if meta.latitude is not None and meta.longitude is not None else None
     )
-    located = capture_zone(candidates, position)
+    located, _ = capture_zone(candidates, position, tolerance=tolerance, zone=zone)
     decision = decide_date(
         candidates, tolerance=tolerance, content_identifier=meta.content_identifier, zone=zone,
         position=position,

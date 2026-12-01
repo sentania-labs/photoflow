@@ -1057,10 +1057,13 @@ def filename_candidate(name: str | None) -> DateCandidate | None:
 # ----------------------------------------------------------------------
 
 
-def capture_zone(
+def _position_zone(
     candidates: Sequence[DateCandidate], position: tuple[float, float] | None
 ) -> tzinfo | None:
-    """GPS is fallback evidence only. mvhd UTC encodes an instant, not a civil zone."""
+    """The zone at `position`, only when no source recorded its own offset.
+
+    mvhd UTC encodes an instant, not a civil zone, so it does not count.
+    """
     if position is None:
         return None
     for candidate in candidates:
@@ -1074,6 +1077,46 @@ def capture_zone(
     return zone_at(*position)
 
 
+def capture_zone(
+    candidates: Sequence[DateCandidate],
+    position: tuple[float, float] | None,
+    *,
+    tolerance: timedelta = DEFAULT_TOLERANCE,
+    zone: tzinfo | None = None,
+) -> tuple[tzinfo | None, str]:
+    """The zone that reads a file's offsetless wall clock, and why.
+
+    Returns (located, why). `located` is the zone from the position when it
+    is the one in use, None when the configured `zone` is (or when there is
+    no usable position). `why` is empty without a usable position.
+
+    When an independent instant lets the pair be checked, the position's zone
+    and the configured zone are both tried; if exactly one makes the pair
+    agree that one is used (a camera left on home time, with a geotagger).
+    Otherwise the position's zone is used.
+    """
+    gps = _position_zone(candidates, position)
+    if gps is None:
+        return None, ""
+    by_gps = _decide_date(candidates, tolerance=tolerance, zone=gps).confidence == CONFIDENCE_HIGH
+    if by_gps and zone is None:
+        return gps, f"GPS timezone {gps} agrees with the instant"
+    if zone is None:
+        return gps, f"GPS timezone {gps}; no instant agrees under it"
+    by_configured = (
+        _decide_date(candidates, tolerance=tolerance, zone=zone).confidence == CONFIDENCE_HIGH
+    )
+    if by_gps and by_configured:
+        return gps, f"GPS timezone {gps}; the configured zone {zone} agrees too"
+    if by_gps:
+        return gps, f"GPS timezone {gps} agrees with the instant; configured zone {zone} does not"
+    if by_configured:
+        return None, (
+            f"configured timezone {zone} agrees with the instant; GPS timezone {gps} does not"
+        )
+    return gps, f"GPS timezone {gps}; no instant agrees under it or the configured zone {zone}"
+
+
 def decide_date(
     candidates: Sequence[DateCandidate],
     *,
@@ -1082,27 +1125,29 @@ def decide_date(
     zone: tzinfo | None = None,
     position: tuple[float, float] | None = None,
 ) -> DateDecision:
-    """Decide using the recorded zone, GPS civil zone, then configured fallback.
+    """Decide using the recorded zone, else the position's zone, else the configured one.
 
-    A GPS-derived choice is stored as the capture-local wall clock, the same
-    representation as an offsetless camera tag. This keeps every existing
-    filing/day consumer on the local date. Original instant candidates stay
-    intact for review; the note records the inferred IANA zone. Recorded
-    offsets and files without GPS keep their existing behavior.
+    For an offsetless file with a position, `capture_zone` picks between the
+    position's zone and the configured zone; the note says which and why. A
+    position never lowers confidence by itself. A choice made under the
+    position's zone is stored as the capture-local wall clock, the same
+    representation as an offsetless camera tag, so every filing/day consumer
+    sees the local date. Original instant candidates stay intact for review.
+    Recorded offsets and files without a position keep their existing behavior.
     """
-    located = capture_zone(candidates, position)
+    located, why = capture_zone(candidates, position, tolerance=tolerance, zone=zone)
     decision = _decide_date(
         candidates, tolerance=tolerance,
         content_identifier=content_identifier, zone=located or zone,
     )
+    if why:
+        note = f"{decision.note}; {why}" if decision.note else why
+        decision = replace(decision, note=note)
     if located is not None and decision.chosen is not None:
         moment = datetime.fromisoformat(decision.chosen)
         if moment.tzinfo is not None:
             moment = moment.astimezone(located).replace(tzinfo=None)
-        decision = replace(
-            decision, chosen=moment.isoformat(),
-            note=f"{decision.note}; GPS timezone {located}",
-        )
+        decision = replace(decision, chosen=moment.isoformat())
     return decision
 
 

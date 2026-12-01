@@ -71,6 +71,70 @@ def test_gps_zone_reconciles_photo_and_utc_source(month, hour):
     assert 'America/Chicago' in decision.note
 
 
+def _pair_at(wall, instant):
+    return [
+        DateCandidate('exif', 'DateTimeOriginal', wall),
+        DateCandidate('icloud_asset_date', 'asset_date', instant),
+    ]
+
+
+def test_camera_on_home_time_abroad_keeps_the_agreeing_configured_zone():
+    """Chicago clock, shot in Paris. 12:00 Chicago in January is 18:00Z."""
+    decision = decide_date(
+        _pair_at('2025-01-15T12:00:00', '2025-01-15T18:00:00+00:00'),
+        position=(48.85, 2.35), zone=ZoneInfo('America/Chicago'),
+    )
+    assert decision.confidence == 'high'
+    assert decision.chosen == '2025-01-15T12:00:00'
+    assert 'configured timezone America/Chicago' in decision.note
+    assert 'Europe/Paris' in decision.note
+
+
+def test_position_agreeing_with_the_configured_zone_stays_high():
+    decision = decide_date(
+        _pair_at('2025-07-04T12:00:00', '2025-07-04T17:00:00+00:00'),
+        position=(41.88, -87.63), zone=ZoneInfo('America/Chicago'),
+    )
+    assert decision.confidence == 'high'
+    assert decision.chosen == '2025-07-04T12:00:00'
+    assert 'America/Chicago' in decision.note
+
+
+@pytest.mark.parametrize('instant,expected_zone', [
+    ('2025-07-15T18:00:00+00:00', 'configured timezone America/Denver'),
+    ('2025-07-15T19:00:00+00:00', 'GPS timezone America/Phoenix'),
+])
+def test_border_position_follows_whichever_zone_the_instant_confirms(instant, expected_zone):
+    """Phoenix and Denver differ by an hour in July; the position is on the Phoenix side."""
+    decision = decide_date(
+        _pair_at('2025-07-15T12:00:00', instant),
+        position=(36.9, -114.05), zone=ZoneInfo('America/Denver'),
+    )
+    assert decision.confidence == 'high'
+    assert decision.chosen == '2025-07-15T12:00:00'
+    assert expected_zone in decision.note
+
+
+def test_no_instant_uses_the_position_zone():
+    decision = decide_date(
+        [DateCandidate('exif', 'DateTimeOriginal', '2025-07-15T12:00:00')],
+        position=(48.85, 2.35), zone=ZoneInfo('America/Chicago'),
+    )
+    assert decision.chosen == '2025-07-15T12:00:00'
+    assert decision.confidence == 'medium'
+    assert 'GPS timezone Europe/Paris' in decision.note
+
+
+def test_instant_confirming_neither_zone_uses_the_position_zone():
+    decision = decide_date(
+        _pair_at('2025-07-15T12:00:00', '2025-07-15T03:00:00+00:00'),
+        position=(48.85, 2.35), zone=ZoneInfo('America/Chicago'),
+    )
+    assert decision.confidence != 'high'
+    assert 'GPS timezone Europe/Paris' in decision.note
+    assert 'no instant agrees' in decision.note
+
+
 @pytest.mark.parametrize('source,key', [('exif', 'DateTimeOriginal'), ('quicktime', 'creationdate')])
 def test_recorded_offset_unchanged(source, key):
     candidates = [DateCandidate(source, key, '2025-07-01T00:30:00+09:00')]
