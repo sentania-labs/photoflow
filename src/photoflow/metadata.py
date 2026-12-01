@@ -1198,9 +1198,12 @@ def pair_live_photo(
     Disagreement is `compare` saying `disagree`, and also `ambiguous` when
     the still is `high`: a high still's wall clock was confirmed in the
     configured zone, so that zone is its zone, and a video instant that
-    only some other offset would reconcile with it disagrees. For a still
-    whose zone is not confirmed (`medium`), an ambiguous video is not a
-    disagreement and shares the still's unpromoted decision.
+    only some other offset would reconcile with it disagrees. A still whose
+    zone the GPS position confirmed (`GPS_ZONE_NOTE`) is the exception: its
+    zone is not the configured one, so an ambiguous video is not a
+    disagreement. For a still whose zone is not confirmed (`medium`), an
+    ambiguous video is not a disagreement and shares the still's unpromoted
+    decision.
     """
     if (
         still.content_identifier is None
@@ -1218,7 +1221,12 @@ def pair_live_photo(
     if chosen is not None and chosen.source in TRUSTED_SOURCES:
         for candidate in video_trusted:
             verdict = compare(chosen, candidate, tolerance, zone=zone)
-            if verdict == DISAGREE or (verdict == AMBIGUOUS and still.confidence == CONFIDENCE_HIGH):
+            promoted = (
+                verdict == AMBIGUOUS
+                and still.confidence == CONFIDENCE_HIGH
+                and GPS_ZONE_NOTE not in (still.note or "")
+            )
+            if verdict == DISAGREE or promoted:
                 note = (
                     f"Live Photo halves disagree: still {chosen.source} {chosen.key} "
                     f"{chosen.value}, video {candidate.source} {candidate.key} {candidate.value}"

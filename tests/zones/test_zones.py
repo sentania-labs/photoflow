@@ -28,6 +28,7 @@ from photoflow.metadata import (
     SOURCE_ICLOUD,
     DateCandidate,
     decide_date,
+    pair_live_photo,
     read_metadata,
 )
 from photoflow.place import year_month
@@ -307,6 +308,26 @@ def test_a_candidate_that_already_carries_an_offset_is_untouched_by_the_position
     )
     assert decision.confidence == CONFIDENCE_HIGH
     assert "(+06)" not in decision.note, "the offset the file itself wrote is the answer"
+
+
+def test_a_live_photo_whose_still_the_position_reconciled_is_not_a_conflict():
+    # Configured -06; the still's 12:00 is 16:00Z only at the position's -04.
+    # The video half carries the same iCloud instant, which the configured zone
+    # alone cannot place against the still's wall clock.
+    configured = timezone(timedelta(hours=-6), "CST")
+    icloud = DateCandidate(SOURCE_ICLOUD, "asset_date", "2026-01-02T16:00:00+00:00")
+    still = decide_date(
+        [icloud, DateCandidate(SOURCE_EXIF, "DateTimeOriginal", "2026-01-02 12:00:00")],
+        zone=configured,
+        position=(10.0, -60.0),
+        content_identifier="LIVE-1",
+    )
+    video = decide_date([icloud], zone=configured, content_identifier="LIVE-1")
+    assert still.confidence == CONFIDENCE_HIGH and still.note.endswith("(-04)")
+    new_still, new_video = pair_live_photo(still, video, still_file_id=1, zone=configured)
+    assert new_still.confidence == CONFIDENCE_HIGH
+    assert new_video.confidence == CONFIDENCE_HIGH
+    assert new_video.chosen == still.chosen
 
 
 # ----------------------------------------------------------------------
