@@ -1,6 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_submodules, collect_data_files
 import os
 
 # The thumbnail cache (slice 9) decodes with Pillow and, for HEIC, with
@@ -55,7 +55,9 @@ hiddenimports += collect_submodules('keyrings.alt')
 # Slice 19: numpy ranks the semantic search. PyInstaller's own hook
 # collects it; named here so a build without it is a visible failure of
 # the analysis rather than a silent fall back to the slow ranking.
-hiddenimports += ['numpy']
+hiddenimports += ['numpy', 'tzfpy']
+# ZoneInfo loads tzdata's regional packages by name on Windows.
+hiddenimports += collect_submodules('tzdata')
 hiddenimports += [
     'PySide6.QtCore',
     'PySide6.QtGui',
@@ -78,7 +80,7 @@ a = Analysis(
     ['src/photoflow/gui/app.py'],
     pathex=pathex,
     binaries=heif_binaries + ort_binaries + numpy_binaries,
-    datas=heif_datas + ort_datas + numpy_datas + [
+    datas=heif_datas + ort_datas + numpy_datas + collect_data_files("tzdata") + [
         ("src/photoflow/gui/resources", "photoflow/gui/resources"),
         ("src/photoflow/data", "photoflow/data"),
         ('third_party', 'third_party'),

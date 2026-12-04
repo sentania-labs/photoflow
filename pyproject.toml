@@ -26,7 +26,8 @@ dependencies = [
     "keyrings.alt",
     "pytz",
     "tzlocal",
-    "tzdata",
+    "tzdata>=2026.5",
+    "tzfpy==2.1.1",
 ]
 
 [project.optional-dependencies]

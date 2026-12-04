@@ -46,16 +46,18 @@ more than `struct` and `datetime`):
    A candidate without an offset (EXIF before 2.31 has none) is a wall
    clock in an unknown zone, and comparing it with an instant takes
    evidence, not a guess. The rule is `compare`: the wall clock is read in
-   the configured `[period] timezone` (the zone the owner's cameras live
-   in, DST included); if it then agrees with the instant within the
+   the GPS-derived IANA zone when available, otherwise the configured
+   `[period] timezone` (DST included); if it then agrees within the
    tolerance, the two agree. If it does not, but some UTC offset between
    -12:00 and +14:00 would bring them within the tolerance, the pair is
    `ambiguous`: the zone could explain the gap, so it is not a conflict,
    but nothing has shown that it does, so it is not agreement either and
    never certifies `high`. Beyond every plausible offset the pair is a
    conflict whatever the zone. An ambiguous pair leaves the decision
-   `medium` with a note naming the gap. No offset is ever invented in the
-   output: the chosen value is written exactly as the source carried it.
+   `medium` with a note naming the gap. Without GPS the chosen value stays
+   exactly as the source carried it. With GPS and no recorded civil zone,
+   an instant becomes a capture-local wall clock; the original candidate
+   and inferred IANA zone remain in the evidence and note.
 
 `pair_live_photo` applies the Live Photo rule: when the still and its video
 half carry the same Content Identifier, the pair shares the still's
@@ -278,6 +280,8 @@ class FileMetadata:
     camera_model: str | None = None
     has_maker_note: bool = False
     has_gps: bool = False
+    latitude: float | None = None
+    longitude: float | None = None
 
     @property
     def has_camera_facts(self) -> bool:
@@ -321,12 +325,16 @@ def read_metadata(data: bytes, *, filename: str | None = None) -> FileMetadata:
                 defects.append("no EXIF item")
         elif container == "quicktime":
             quicktime, content_identifier = _parse_quicktime(data)
-            if not quicktime:
+            if not any(key in quicktime for key in ("mvhd", "creationdate", "day")):
                 defects.append("no QuickTime date atoms")
         else:
             defects.append("unrecognised container")
     except Exception as exc:  # noqa: BLE001 - the contract is "never raise"
         defects.append(f"{type(exc).__name__} while reading {container}")
+    position = (
+        _quicktime_position(quicktime.get("location"))
+        if container == "quicktime" else (camera.latitude, camera.longitude)
+    )
     return FileMetadata(
         container=container,
         exif=exif,
@@ -336,7 +344,9 @@ def read_metadata(data: bytes, *, filename: str | None = None) -> FileMetadata:
         camera_make=camera.make,
         camera_model=camera.model,
         has_maker_note=camera.has_maker_note,
-        has_gps=camera.has_gps,
+        has_gps=camera.has_gps or all(v is not None for v in position),
+        latitude=position[0],
+        longitude=position[1],
     )
 
 
@@ -771,6 +781,7 @@ def _apple_maker_note_content_id(note: bytes) -> str | None:
 _QT_EPOCH = datetime(1904, 1, 1, tzinfo=UTC)
 _QT_KEY_CREATION_DATE = "com.apple.quicktime.creationdate"
 _QT_KEY_CONTENT_ID = "com.apple.quicktime.content.identifier"
+_QT_KEY_LOCATION = "com.apple.quicktime.location.ISO6709"
 
 
 def _parse_quicktime(data: bytes) -> tuple[dict[str, str], str | None]:
@@ -787,6 +798,8 @@ def _parse_quicktime(data: bytes) -> tuple[dict[str, str], str | None]:
         elif kind == b"meta":
             found = _qt_meta_items(data, s, e)
             content_identifier = found.pop(_QT_KEY_CONTENT_ID, content_identifier)
+            if _QT_KEY_LOCATION in found:
+                tags.setdefault("location", found[_QT_KEY_LOCATION])
             if _QT_KEY_CREATION_DATE in found:
                 tags["creationdate"] = found[_QT_KEY_CREATION_DATE]
             if "©day" in found:
@@ -800,11 +813,26 @@ def _parse_quicktime(data: bytes) -> tuple[dict[str, str], str | None]:
                 elif ukind == b"meta":
                     found = _qt_meta_items(data, us, ue)
                     content_identifier = found.pop(_QT_KEY_CONTENT_ID, content_identifier)
+                    if _QT_KEY_LOCATION in found:
+                        tags.setdefault("location", found[_QT_KEY_LOCATION])
                     if _QT_KEY_CREATION_DATE in found:
                         tags.setdefault("creationdate", found[_QT_KEY_CREATION_DATE])
                     if "©day" in found:
                         tags.setdefault("day", found["©day"])
     return tags, content_identifier
+
+
+def _quicktime_position(raw: str | None) -> tuple[float | None, float | None]:
+    """Apple's signed decimal-degree ISO 6709 location, optionally with altitude."""
+    if raw is None:
+        return None, None
+    match = re.fullmatch(
+        r"([+-]\d{2}(?:\.\d+)?)([+-]\d{3}(?:\.\d+)?)(?:[+-]\d+(?:\.\d+)?)?/", raw
+    )
+    if match is None:
+        return None, None
+    lat, lon = map(float, match.groups())
+    return (lat, lon) if -90 <= lat <= 90 and -180 <= lon <= 180 else (None, None)
 
 
 def _mvhd_creation_time(data: bytes, start: int, end: int) -> str | None:
@@ -1029,7 +1057,101 @@ def filename_candidate(name: str | None) -> DateCandidate | None:
 # ----------------------------------------------------------------------
 
 
+def _position_zone(
+    candidates: Sequence[DateCandidate], position: tuple[float, float] | None
+) -> tzinfo | None:
+    """The zone at `position`, only when no source recorded its own offset.
+
+    mvhd UTC encodes an instant, not a civil zone, so it does not count.
+    """
+    if position is None:
+        return None
+    for candidate in candidates:
+        if candidate.source in (SOURCE_EXIF, SOURCE_QUICKTIME) and candidate.key != "mvhd":
+            try:
+                if candidate.offset_known:
+                    return None
+            except ValueError:
+                continue
+    from photoflow.zones import zone_at
+    return zone_at(*position)
+
+
+def capture_zone(
+    candidates: Sequence[DateCandidate],
+    position: tuple[float, float] | None,
+    *,
+    tolerance: timedelta = DEFAULT_TOLERANCE,
+    zone: tzinfo | None = None,
+) -> tuple[tzinfo | None, str]:
+    """The zone that reads a file's offsetless wall clock, and why.
+
+    Returns (located, why). `located` is the zone from the position when it
+    is the one in use, None when the configured `zone` is (or when there is
+    no usable position). `why` is empty without a usable position.
+
+    When an independent instant lets the pair be checked, the position's zone
+    and the configured zone are both tried; if exactly one makes the pair
+    agree that one is used (a camera left on home time, with a geotagger).
+    Otherwise the position's zone is used.
+    """
+    gps = _position_zone(candidates, position)
+    if gps is None:
+        return None, ""
+    by_gps = _decide_date(candidates, tolerance=tolerance, zone=gps).confidence == CONFIDENCE_HIGH
+    if by_gps and zone is None:
+        return gps, f"GPS timezone {gps} agrees with the instant"
+    if zone is None:
+        return gps, f"GPS timezone {gps}; no instant agrees under it"
+    by_configured = (
+        _decide_date(candidates, tolerance=tolerance, zone=zone).confidence == CONFIDENCE_HIGH
+    )
+    if by_gps and by_configured:
+        return gps, f"GPS timezone {gps}; the configured zone {zone} agrees too"
+    if by_gps:
+        return gps, f"GPS timezone {gps} agrees with the instant; configured zone {zone} does not"
+    if by_configured:
+        return None, (
+            f"configured timezone {zone} agrees with the instant; GPS timezone {gps} does not"
+        )
+    return gps, f"GPS timezone {gps}; no instant agrees under it or the configured zone {zone}"
+
+
 def decide_date(
+    candidates: Sequence[DateCandidate],
+    *,
+    tolerance: timedelta = DEFAULT_TOLERANCE,
+    content_identifier: str | None = None,
+    zone: tzinfo | None = None,
+    position: tuple[float, float] | None = None,
+) -> DateDecision:
+    """Decide using the recorded zone, else the position's zone, else the configured one.
+
+    For an offsetless file with a position, `capture_zone` picks between the
+    position's zone and the configured zone; the note says which and why. A
+    position never lowers confidence by itself. A choice made under the
+    position's zone is stored as the capture-local wall clock, the same
+    representation as an offsetless camera tag, so every filing/day consumer
+    sees the local date. Original instant candidates stay intact for review.
+    Recorded offsets and files without a position keep their existing behavior.
+    """
+    located, why = capture_zone(candidates, position, tolerance=tolerance, zone=zone)
+    decision = _decide_date(
+        candidates, tolerance=tolerance,
+        content_identifier=content_identifier, zone=located or zone,
+    )
+    if why:
+        note = f"{decision.note}; {why}" if decision.note else why
+        decision = replace(decision, note=note)
+    if located is not None and decision.chosen is not None:
+        moment = datetime.fromisoformat(decision.chosen)
+        if moment.tzinfo is not None:
+            moment = moment.astimezone(located).replace(tzinfo=None)
+        decision = replace(decision, chosen=moment.isoformat())
+    return decision
+
+
+def _decide_date(
     candidates: Sequence[DateCandidate],
     *,
     tolerance: timedelta = DEFAULT_TOLERANCE,
@@ -1038,8 +1160,8 @@ def decide_date(
 ) -> DateDecision:
     """One decision from every candidate seen. See the module docstring.
 
-    `zone` is the configured `[period] timezone`, the only evidence a wall
-    clock without an offset is read in. None means no such evidence: a
+    `zone` is the GPS civil zone when available, otherwise the configured
+    `[period] timezone`, used to read an offsetless wall clock. None means no such evidence: a
     naive candidate can then conflict with an instant but never agree
     with one.
     """
@@ -1148,7 +1270,7 @@ def pair_live_photo(
 
     Disagreement is `compare` saying `disagree`, and also `ambiguous` when
     the still is `high`: a high still's wall clock was confirmed in the
-    configured zone, so that zone is its zone, and a video instant that
+    supplied capture zone, so that zone is its zone, and a video instant that
     only some other offset would reconcile with it disagrees. For a still
     whose zone is not confirmed (`medium`), an ambiguous video is not a
     disagreement and shares the still's unpromoted decision.

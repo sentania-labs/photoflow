@@ -81,3 +81,31 @@ The Python runtime is distributed under the Python Software Foundation (PSF) Lic
 
 ## PyInstaller
 The PyInstaller bootloader is distributed under the GPL with a special exception that permits distributing the resulting executable without applying the GPL to the entire application.
+
+## Offline GPS time zones
+
+PhotoFlow bundles tzfpy 2.1.1 (https://github.com/ringsaturn/tzfpy/tree/v2.1.1),
+with tzf-rs 2.1.3 and tzf-dist 0.0.2026-e. Code is MIT licensed;
+full code licence texts, copyright notices and the upstream dependency NOTICE
+are in `licenses/tzfpy/`, included in the Windows executable.
+
+The embedded simplified boundary database is from timezone-boundary-builder
+2026e, derived from OpenStreetMap. © OpenStreetMap contributors;
+https://www.openstreetmap.org/copyright. This database is available under
+the Open Database License (ODbL) 1.0, separately from PhotoFlow's MIT code.
+The complete ODbL text is `licenses/tzfpy/tzf-dist-0.0.2026-e-LICENSE_DATA`.
+An unrestricted, machine-readable copy of the exact bundled database and its
+licence is available in https://crates.io/api/v1/crates/tzf-dist/0.0.2026-e/download
+(`lite.tzb`), also at https://github.com/ringsaturn/tzf-dist/tree/v0.0.2026-e.
+PhotoFlow makes no modifications to that database.
+
+Licence text review: MIT permits redistribution with its notice; ODbL
+sections 4.2 and 4.3 require the database licence/attribution to accompany
+redistribution, and 4.5 permits an independent collective work to retain its
+own licence. The database remains ODbL; bundling it does not relicense
+PhotoFlow. All upstream code dependency texts are retained, choosing MIT
+where offered as a dual licence. The retained target-lexicon text is
+Apache-2.0 with LLVM exceptions, permitting redistribution with its notice.
+Unicode-3.0 permits redistribution with
+its included notice. No Anti-CSDN restriction appears in this release's
+licence text. No location lookup uses the network.

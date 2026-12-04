@@ -64,6 +64,7 @@ def tiff_bytes(
     make: str | None = None,
     model: str | None = None,
     gps: bool = False,
+    position: tuple[float, float] | None = None,
     order: str = ">",
 ) -> bytes:
     """A TIFF header, IFD0 and an EXIF sub-IFD carrying the given tags.
@@ -95,13 +96,15 @@ def tiff_bytes(
     if model is not None:
         ifd0_entries.append((TAG_MODEL, ASCII, model.encode("ascii") + b"\x00"))
     gps_entries: list[tuple[int, int, bytes]] = []
-    if gps:
-        degrees = struct.pack(order + "IIIIII", 41, 1, 52, 1, 3000, 100)
+    if gps or position is not None:
+        lat, lon = position or (41 + 52 / 60 + 30 / 3600, -(41 + 52 / 60 + 30 / 3600))
+        def degrees(value):
+            return struct.pack(order + "IIIIII", int(round(abs(value) * 1000000)), 1000000, 0, 1, 0, 1)
         gps_entries = [
-            (TAG_GPS_LATITUDE_REF, ASCII, b"N\x00"),
-            (TAG_GPS_LATITUDE, RATIONAL, degrees),
-            (TAG_GPS_LONGITUDE_REF, ASCII, b"W\x00"),
-            (TAG_GPS_LONGITUDE, RATIONAL, degrees),
+            (TAG_GPS_LATITUDE_REF, ASCII, b"S\x00" if lat < 0 else b"N\x00"),
+            (TAG_GPS_LATITUDE, RATIONAL, degrees(lat)),
+            (TAG_GPS_LONGITUDE_REF, ASCII, b"W\x00" if lon < 0 else b"E\x00"),
+            (TAG_GPS_LONGITUDE, RATIONAL, degrees(lon)),
         ]
 
     header = (b"II" if order == "<" else b"MM") + struct.pack(order + "HI", 42, 8)
@@ -205,6 +208,7 @@ def mov_bytes(
     content_identifier: str | None = None,
     mvhd_seconds: int | None = None,
     day: str | None = None,
+    location: str | None = None,
     mp4_style_meta: bool = False,
     brand: bytes = b"qt  ",
 ) -> bytes:
@@ -233,6 +237,9 @@ def mov_bytes(
     if content_identifier is not None:
         keys.append("com.apple.quicktime.content.identifier")
         values.append(content_identifier)
+    if location is not None:
+        keys.append("com.apple.quicktime.location.ISO6709")
+        values.append(location)
     children = b""
     if keys:
         hdlr = fullbox(b"hdlr", b"\x00" * 4 + b"mdta" + b"\x00" * 12 + b"\x00")

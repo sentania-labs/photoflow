@@ -686,6 +686,7 @@ def test_self_test_passes_and_writes_the_published_schema(qapp, tmp_path) -> Non
         "vendor_root_contained",
         "onefile_layout",
         "licenses_present",
+        "gps_timezone",
         "config_path_resolved",
         "qt_import",
         "core_imports",

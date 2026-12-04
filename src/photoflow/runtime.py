@@ -216,6 +216,21 @@ def read_license_notice() -> str:
         f"\n\n{'=' * 70}\n{LGPL_TEXT_RESOURCE}\n{'=' * 70}\n\n{lgpl_text.rstrip()}"
     )
 
+    zone_licenses = resource_path("licenses/tzfpy")
+    zone_files = [c for c in sorted(zone_licenses.glob("*")) if c.is_file()]
+    if not zone_files:
+        raise LicenseResourceMissing(
+            f"the time zone lookup licence texts did not ship with this build: {zone_licenses}"
+        )
+    for candidate in zone_files:
+        try:
+            zone_text = candidate.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise LicenseResourceMissing(
+                f"a time zone lookup licence text could not be read: {candidate} ({exc})"
+            ) from exc
+        parts.append(f"\n\n{candidate.name}\n\n{zone_text.rstrip()}")
+
     for name in LICENSE_TEXT_RESOURCES:
         candidate = resource_path(name)
         try:

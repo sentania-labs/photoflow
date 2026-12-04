@@ -84,6 +84,7 @@ from photoflow.metadata import (
     DateCandidate,
     DateDecision,
     candidates_from_metadata,
+    capture_zone,
     decide_date,
     filename_candidate,
     pair_live_photo,
@@ -165,6 +166,7 @@ class FileDecision:
     #: The owner's decision, standing in for the pairing only (slice 12):
     #: not written again, not counted, no audit line of its own.
     settled: bool = False
+    capture_zone: tzinfo | None = None
 
 
 @dataclass(frozen=True)
@@ -497,7 +499,8 @@ def _pair(
     for video_id in videos:
         still, video = decided[still_id], decided[video_id]
         new_still, new_video = pair_live_photo(
-            still.decision, video.decision, still_file_id=still_id, tolerance=tolerance, zone=zone
+            still.decision, video.decision, still_file_id=still_id,
+            tolerance=tolerance, zone=still.capture_zone or zone,
         )
         decided[still_id] = replace(still, decision=new_still)
         decided[video_id] = replace(video, decision=new_video)
@@ -546,14 +549,21 @@ def decide_file(
             datetime.fromtimestamp(mtime, UTC).isoformat(timespec="seconds"),
         )
     )
+    position = (
+        (meta.latitude, meta.longitude)
+        if meta.latitude is not None and meta.longitude is not None else None
+    )
+    located, _ = capture_zone(candidates, position, tolerance=tolerance, zone=zone)
     decision = decide_date(
-        candidates, tolerance=tolerance, content_identifier=meta.content_identifier, zone=zone
+        candidates, tolerance=tolerance, content_identifier=meta.content_identifier, zone=zone,
+        position=position,
     )
     if meta.defects:
         note = "; ".join(meta.defects)
         decision = replace(decision, note=f"{decision.note} ({note})" if decision.note else note)
     return FileDecision(
-        copy=copy, decision=decision, kind=_CONTAINER_KINDS.get(meta.container, KIND_UNKNOWN)
+        copy=copy, decision=decision, kind=_CONTAINER_KINDS.get(meta.container, KIND_UNKNOWN),
+        capture_zone=located,
     )
 
 
