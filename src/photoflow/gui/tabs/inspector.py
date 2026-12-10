@@ -380,13 +380,13 @@ class InspectorPane(QFrame):
         consolidation_row = QVBoxLayout()
         self.consolidate_button = QPushButton("Keep this one")
         self.consolidate_button.setToolTip(
-            "Move every other library copy of this group into the set-aside folder through the journal. "
-            "Nothing is deleted; Undo set aside puts them back."
+            "Move every other copy of this group in your folders to Removed. "
+            "Nothing is deleted; Put copies back returns them."
         )
         self.consolidate_button.clicked.connect(self._on_consolidate)
         consolidation_row.addWidget(self.consolidate_button)
-        self.undo_consolidation_button = QPushButton("Undo set aside")
-        self.undo_consolidation_button.setToolTip("Put every set-aside copy of this group back to its library path.")
+        self.undo_consolidation_button = QPushButton("Put copies back")
+        self.undo_consolidation_button.setToolTip("Put every removed copy of this group back where it was.")
         self.undo_consolidation_button.clicked.connect(self._on_undo_consolidation)
         consolidation_row.addWidget(self.undo_consolidation_button)
         consolidation_row.addStretch(1)
@@ -687,9 +687,9 @@ class InspectorPane(QFrame):
             self.consolidation.setVisible(False)
         else:
             if group.consolidation_id is not None:
-                heading = "<b>Copies set aside</b>"
+                heading = "<b>Extra copies removed</b>"
             elif group.refusal is not None:
-                heading = "<b>Copies cannot be set aside yet.</b> Some copies may still be waiting to be organized."
+                heading = "<b>Copies cannot be removed yet.</b> Some copies may still be waiting to be organized."
             else:
                 heading = f"<b>Similar photos:</b> {group.others} other cop{'y' if group.others == 1 else 'ies'}"
             self.consolidation_heading.setText(heading)
@@ -806,9 +806,9 @@ class InspectorPane(QFrame):
         try:
             job = self.consolidations.consolidate(self.file_id)
         except ConsolidateError:
-            self._say("These copies cannot be set aside right now. Check that they are in your library.", error=True)
+            self._say("These copies cannot be removed right now. Check that they are in your library.", error=True)
             return
-        self._say("Setting the other copies aside…")
+        self._say("Removing the other copies…")
 
     def _on_undo_consolidation(self) -> None:
         if self.file_id is None:
@@ -858,7 +858,7 @@ class InspectorPane(QFrame):
         elif result.job.kind == JobKind.CLASSIFY_SET:
             self._say("Your choice was saved.")
         elif result.job.kind == JobKind.CONSOLIDATE:
-            self._say("The other copies are set aside.")
+            self._say("The other copies are in Removed.")
         elif result.job.kind == JobKind.CONSOLIDATE_UNDO:
             self._say("The copies have been restored.")
         elif result.job.kind == JobKind.REVIEW_UNDO or (self.facts is not None and self.facts.placed):

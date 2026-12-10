@@ -173,7 +173,8 @@ def test_the_to_do_entry_appears_only_when_something_waits(qapp, tmp_path):
 
         tab.render(replace(index, queue_counts={"dates": 5, "variants": 3, "duplicates": 0, "missing": 1}),
                    start_pass=False)
-        assert _todo_rows(tab) == ["To do (9)"]
+        assert _todo_rows(tab) == ["To do (6)"], "copies to clean up are not a to-do: they have their own entry"
+        assert "Duplicates (3)" in _tree_texts(tab.tree)
 
         tab.render(replace(index, queue_counts={"dates": 0, "variants": 0, "duplicates": 0, "missing": 0}),
                    start_pass=False)
@@ -188,17 +189,18 @@ def test_clicking_to_do_opens_the_first_thing_waiting_and_switches_between_them(
         window._select_tab("browser")
         tab = window.tab_widgets["browser"]
         index, _ = _browser_index(tmp_path, 6)
-        counts = {"dates": 0, "variants": 3, "duplicates": 0, "missing": 1}
+        counts = {"dates": 2, "variants": 3, "duplicates": 0, "missing": 1}
         tab.render(replace(index, queue_counts=counts), start_pass=False)
         item = next(tab.tree.topLevelItem(i) for i in range(tab.tree.topLevelItemCount())
                     if tab.tree.topLevelItem(i).text(0).startswith("To do"))
         tab._tree_clicked(item, 0)
-        assert tab._queue_mode == "variants"
+        assert tab._queue_mode == "dates"
         tab.render(replace(index, queue_counts=counts, filter=tab.filter), start_pass=False)
         window.show()
         qapp.processEvents()
         switch = [b.text() for b in tab.review_host.findChildren(QAbstractButton) if b.isVisibleTo(tab.review_host)]
-        assert "Possible duplicates (3)" in switch and "Changed or removed (1)" in switch
+        assert "Needs a date (2)" in switch and "Changed or removed (1)" in switch
+        assert "Look-alikes (3)" not in switch, "the copies are under Duplicates, not To do"
     finally:
         window.close()
 

@@ -156,10 +156,10 @@ def test_the_derived_subcommand_set_is_the_parser_cli_actually_has() -> None:
         "accept", "add", "ai", "albums", "auth", "authorizations", "authorize", "bring-back", "classify", "compare",
         "consolidate", "coverage", "create", "dates", "decline", "delete", "diagnose", "dismiss", "dismissed", "download",
         "download-models", "duplicates", "erase", "exclude", "export", "faces", "forget", "hash", "history",
-        "import-local", "include", "index", "install", "list", "local-only", "merge", "name", "no", "people", "place",
-        "plan", "rebuild-book-years", "refresh", "remove", "removed", "rename", "report", "restore", "review", "revoke",
+        "import-local", "include", "index", "install", "list", "local-only", "merge", "move", "name", "no", "people", "place",
+        "plan", "put-back", "rebuild-book-years", "refresh", "remove", "removed", "rename", "report", "restore", "review", "revoke",
         "run", "schedule", "search", "set", "set-key", "show", "status", "suggest", "sync", "take-out", "thumbnails",
-        "undo", "unname", "validate", "variants", "verify", "who", "yes",
+        "undo", "unname", "validate", "variants", "verify", "videos", "who", "yes",
     ]
 
 

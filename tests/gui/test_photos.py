@@ -137,7 +137,7 @@ def test_group_card_requires_choice_then_queues_keeper_after_inspection(qapp, tm
         qapp.processEvents()
         buttons = tab.review_host.findChildren(QPushButton)
         keepers = [button for button in buttons if button.text() == "Keep this one"]
-        action = next(button for button in buttons if button.text() == "Set aside the rest")
+        action = next(button for button in buttons if button.text() == "Remove the rest")
         assert len(keepers) == 2 and not action.isEnabled()
         keepers[1].click()
         assert action.isEnabled()
@@ -219,8 +219,8 @@ def test_exact_copy_and_variant_cards_show_format_dimensions_and_size(qapp, tmp_
         window._select_tab("browser")
         tab = window.tab_widgets["browser"]
         index, _ = _browser_index(tmp_path, 2, with_pictures=2)
-        first = replace(index.items[0], duplicate=True, byte_size=2_500_000, width=4000, height=3000)
-        second = replace(index.items[1], duplicate=True, byte_size=2_500_000, sha256=first.sha256)
+        first = replace(index.items[0], placed=True, byte_size=2_500_000, width=4000, height=3000)
+        second = replace(index.items[1], placed=True, byte_size=2_500_000, sha256=first.sha256)
         for mode in ("duplicates", "variants"):
             tab.open_queue(mode)
             tab.render(BrowserIndex((replace(first, members=(second,)),), "UTC", index.thumbnails_root, filter=tab.filter), start_pass=False)
@@ -348,7 +348,7 @@ def test_keeper_choice_survives_a_new_browser_read(qapp, tmp_path):
             tab.render(BrowserIndex((group,), "UTC", index.thumbnails_root, filter=tab.filter), start_pass=False)
             buttons = [b for b in tab.review_host.findChildren(QPushButton) if b.isVisibleTo(tab.review_host)]
             keepers = [button for button in buttons if button.text() == "Keep this one"]
-            action = next(button for button in buttons if button.text() == "Set aside the rest")
+            action = next(button for button in buttons if button.text() == "Remove the rest")
             assert len(keepers) == 2
             if _read == 0:
                 assert not action.isEnabled()
@@ -374,15 +374,22 @@ def test_exact_copy_card_never_targets_variant_group_and_hides_staged_action(qap
         buttons = [b for b in tab.review_host.findChildren(QPushButton) if b.text() == "Keep this one" and b.isVisible()]
         assert len(buttons) == 2
         buttons[0].click()
-        next(b for b in tab.review_host.findChildren(QPushButton) if b.text() == "Set aside the rest" and b.isVisible()).click()
+        next(b for b in tab.review_host.findChildren(QPushButton) if b.text() == "Remove the rest" and b.isVisible()).click()
         assert not any(b.text() == "Confirm set aside" for b in tab.review_host.findChildren(QPushButton))
         job = next(j for j in submitted if j.kind == JobKind.CONSOLIDATE)
         assert job.value == "d" + first.sha256
-        staged = replace(copy, placed=False)
+        # A copy not yet judged, still outside the folders: the card says so and offers no removal.
+        staged = replace(copy, placed=False, duplicate=False)
         tab.render(BrowserIndex((replace(first, members=(staged,), variants=()),), "UTC", index.thumbnails_root, filter=tab.filter), start_pass=False)
         qapp.processEvents()
-        assert not any(b.isVisible() for b in tab.review_host.findChildren(QPushButton) if b.text() == "Set aside the rest")
+        assert not any(b.isVisible() for b in tab.review_host.findChildren(QPushButton) if b.text() == "Remove the rest")
         assert any("waiting to be put in folders" in l.text() for l in tab.review_host.findChildren(QLabel) if l.isVisible())
+        # A copy kept out of the folders on purpose, because the library has the photo, is no duplicate to decide.
+        waiting = replace(copy, placed=False, duplicate=True)
+        tab.render(BrowserIndex((replace(first, members=(waiting,), variants=()),), "UTC", index.thumbnails_root, filter=tab.filter), start_pass=False)
+        qapp.processEvents()
+        assert tab._queue_rendered == 0
+        assert not any(b.text() == "Keep this one" and b.isVisible() for b in tab.review_host.findChildren(QPushButton))
     finally:
         window.close()
 
@@ -474,7 +481,7 @@ def test_set_aside_group_leaves_review_queue(qapp, tmp_path):
         third = replace(index.items[2], placed=True, variant_group=8, set_aside=True)
         tab.open_queue("variants")
         tab.render(BrowserIndex((replace(first, variants=(second, third)),), "UTC", index.thumbnails_root, filter=tab.filter), start_pass=False)
-        assert not any(button.isVisibleTo(tab.review_host) for button in tab.review_host.findChildren(QPushButton) if button.text() == "Set aside the rest")
+        assert not any(button.isVisibleTo(tab.review_host) for button in tab.review_host.findChildren(QPushButton) if button.text() == "Remove the rest")
         assert any(label.text() == "Nothing to do here." for label in tab.review_host.findChildren(QLabel))
     finally:
         window.close()
@@ -491,7 +498,7 @@ def test_variant_group_retained_while_multiple_distinct_versions_remain(qapp, tm
         third = replace(index.items[2], placed=True, variant_group=8, set_aside=True)
         tab.open_queue("variants")
         tab.render(BrowserIndex((replace(first, variants=(second, third)),), "UTC", index.thumbnails_root, filter=tab.filter), start_pass=False)
-        assert any(button.isVisibleTo(tab.review_host) for button in tab.review_host.findChildren(QPushButton) if button.text() == "Set aside the rest")
+        assert any(button.isVisibleTo(tab.review_host) for button in tab.review_host.findChildren(QPushButton) if button.text() == "Remove the rest")
         assert not any(label.text() == "Nothing to do here." for label in tab.review_host.findChildren(QLabel))
     finally:
         window.close()
@@ -580,14 +587,19 @@ def test_queue_counts_shown_on_launch_without_opening_queues(qapp, tmp_path):
         index_with_counts = replace(index, queue_counts={"dates": 5, "variants": 3, "duplicates": 2, "missing": 1})
         tab.render(index_with_counts, start_pass=False)
         todo = next(tab.tree.topLevelItem(i).text(0) for i in range(tab.tree.topLevelItemCount()) if tab.tree.topLevelItem(i).text(0).startswith("To do"))
-        assert todo == "To do (11)"
+        assert todo == "To do (6)"
+        assert any(tab.tree.topLevelItem(i).text(0) == "Duplicates (5)" for i in range(tab.tree.topLevelItemCount()))
         tab.open_queue("dates")
         tab.render(replace(index_with_counts, filter=tab.filter), start_pass=False)
         switch = [b.text() for b in tab.review_host.findChildren(QPushButton)]
         assert "Needs a date (5)" in switch
-        assert "Possible duplicates (3)" in switch
-        assert "Exact copies (2)" in switch
         assert "Changed or removed (1)" in switch
+        assert "Look-alikes (3)" not in switch and "Exact copies (2)" not in switch
+        tab.open_duplicates()
+        tab.render(replace(index_with_counts, filter=tab.filter), start_pass=False)
+        switch = [b.text() for b in tab.review_host.findChildren(QPushButton)]
+        assert tab._queue_mode == "duplicates"
+        assert "Exact copies (2)" in switch and "Look-alikes (3)" in switch
     finally:
         window.close()
 

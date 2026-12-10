@@ -107,6 +107,7 @@ from photoflow.browser import (
     REASONS,
     STATE_LABELS,
     STATE_NEEDS_REVIEW,
+    STATE_SET_ASIDE,
     STATE_VARIANT,
     STATE_DUPLICATE,
     STATES,
@@ -120,7 +121,12 @@ from photoflow.variants import format_label
 from photoflow.metadata import DateDecision
 from photoflow.review import ReviewError
 from photoflow.gui.review_model import NeedsReviewModel
+from photoflow.batch import ACTION_CONSOLIDATE, CONSOLIDATE_EXACT, BatchRequest
+from photoflow.duplicates import HOW_KEEP_ALL, HOW_NOT_SAME, KIND_EXACT, KIND_LOOKALIKE, build_duplicates
+from photoflow.gui import library_model
 from photoflow.gui.batch_model import BatchModel
+from photoflow.gui.library_model import DISMISS, REMOVE, RESTORE, RemovedRequest, RemovedResult
+from photoflow.gui.tabs import removed as removed_ui
 from photoflow.gui.browser_model import GridModel, SelectionModel, flatten_items
 from photoflow.gui.engine import EVERY_SOURCE, Job, JobKind
 from photoflow.gui.names import person_name
@@ -201,7 +207,7 @@ STATE_WORDS = {
     "damaged": "Changed or removed",
     "variant": "Possible duplicates",
     "corrected": "Date changed",
-    "set_aside": "Set aside",
+    "set_aside": "Removed",
 }
 DATE_WORDS = {
     "high": "Date known",
@@ -231,14 +237,18 @@ REASON_WORDS = {
     "no_evidence": "No date found",
 }
 QUEUE_BLURBS = {
-    "variants": "These photos look almost the same. Keep the one you like best and set the rest aside.",
-    "duplicates": "The same photo was saved more than once. Keep one and set the rest aside.",
+    "variants": "These photos look almost the same. Keep the one you like best and remove the rest, or say they are not the same.",
+    "duplicates": "The same photo was saved more than once. Keep one and remove the rest.",
     "missing": "These photos in your folders have gone missing or were changed.",
 }
 QUEUE_ORDER = ("dates", "variants", "duplicates", "missing")
+#: The two families a queue belongs to: things waiting for an answer ("To
+#: do"), and copies to clean up ("Duplicates", its own entry in the tree).
+TODO_QUEUES = ("dates", "missing")
+DUPLICATE_QUEUES = ("duplicates", "variants")
 QUEUE_TITLES = {
     "dates": "Needs a date",
-    "variants": "Possible duplicates",
+    "variants": "Look-alikes",
     "duplicates": "Exact copies",
     "missing": "Changed or removed",
 }
@@ -388,6 +398,8 @@ class GridView(QAbstractScrollArea):
     thumbnails_requested = Signal(object)
     #: The section the viewport's top is in changed.
     section_changed = Signal(int)
+    #: Delete was pressed with cells selected: remove them from the library.
+    remove_requested = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -645,6 +657,9 @@ class GridView(QAbstractScrollArea):
             return
         if event.key() == Qt.Key.Key_Escape and len(self.selection):
             self.select_index(None)
+            return
+        if event.key() == Qt.Key.Key_Delete and len(self.selection):
+            self.remove_requested.emit()
             return
         super().keyPressEvent(event)
 
@@ -1407,10 +1422,10 @@ class SelectionBar(QWidget):
         self.undo_button.clicked.connect(self._on_undo)
         dates.addWidget(self.undo_button)
         dates.addSpacing(16)
-        self.consolidate_button = QPushButton("Set aside extra copies")
+        self.consolidate_button = QPushButton("Remove extra copies")
         self.consolidate_button.setToolTip(
             "For every set of duplicates or similar photos you selected, keep the best one and move the others "
-            "to the set-aside folder. You can put them back. Nothing is deleted."
+            "to Removed. You can put them back. Nothing is deleted."
         )
         self.consolidate_button.clicked.connect(self._on_consolidate)
         dates.addWidget(self.consolidate_button)
@@ -1637,6 +1652,13 @@ class BrowserTab(QWidget):
         self._repair_results = {}
         self._pending_icloud_repairs = {}
         self._queue_counts = {}
+        #: The Removed view is open (the tree's Removed entry), and what the worker last read of it.
+        self._removed_open = False
+        self._removed_result: RemovedResult | None = None
+        #: The removal just made, for the "Put back" beside its notice (`r<n>`).
+        self._last_removal = ""
+        self._removed_count = 0
+        self._bulk_duplicates = False
 
         layout = QVBoxLayout(self)
         bar = QHBoxLayout()
@@ -1695,6 +1717,26 @@ class BrowserTab(QWidget):
         self.notice.setWordWrap(True)
         self.notice.hide()
         layout.addWidget(self.notice)
+        # What a removal just did, with the one click that takes it back.
+        self.removal_notice = QWidget()
+        removal_row = QHBoxLayout(self.removal_notice)
+        removal_row.setContentsMargins(0, 0, 0, 0)
+        self.removal_text = QLabel("")
+        self.removal_text.setWordWrap(True)
+        removal_row.addWidget(self.removal_text, 1)
+        self.removal_undo = QPushButton("Put back")
+        self.removal_undo.clicked.connect(self._undo_removal)
+        removal_row.addWidget(self.removal_undo)
+        self.removal_show = QPushButton("Show Removed")
+        self.removal_show.setProperty("variant", "ghost")
+        self.removal_show.clicked.connect(self.open_removed)
+        removal_row.addWidget(self.removal_show)
+        self.removal_dismiss = QPushButton("Dismiss")
+        self.removal_dismiss.setProperty("variant", "ghost")
+        self.removal_dismiss.clicked.connect(self.removal_notice.hide)
+        removal_row.addWidget(self.removal_dismiss)
+        self.removal_notice.hide()
+        layout.addWidget(self.removal_notice)
         # The one-line banner the first run lands on (board frame F3), with Dismiss.
         self.banner = QWidget()
         banner_row = QHBoxLayout(self.banner)
@@ -1739,6 +1781,10 @@ class BrowserTab(QWidget):
         selection_tools.setContentsMargins(0, 0, 0, 0)
         self.selection_count = QLabel("")
         selection_tools.addWidget(self.selection_count)
+        self.selection_all = QPushButton("Select all")
+        self.selection_all.setToolTip("Select every photo these filters show (Ctrl+A).")
+        self.selection_all.clicked.connect(self.select_all)
+        selection_tools.addWidget(self.selection_all)
         self.selection_date = QPushButton("Set date…")
         self.selection_album = QPushButton("Add to album…")
         self.selection_kind = QPushButton("Mark as…")
@@ -1747,6 +1793,18 @@ class BrowserTab(QWidget):
         for button in (self.selection_date, self.selection_album, self.selection_kind, self.selection_more, self.selection_clear):
             selection_tools.addWidget(button)
         selection_tools.addStretch(1)
+        # Remove sits apart at the far end, outlined in red: the one action here that takes photos out.
+        self.selection_remove = QPushButton("Remove…")
+        self.selection_remove.setObjectName("selection-remove")
+        self.selection_remove.setStyleSheet(
+            "QPushButton#selection-remove { color: #a22c1c; border: 1px solid #a22c1c; }"
+            "QPushButton#selection-remove:disabled { color: palette(mid); border-color: palette(mid); }"
+        )
+        self.selection_remove.setToolTip(
+            "Take the selected photos out of your photos and put them in Removed. You can put them back (Delete)."
+        )
+        self.selection_remove.clicked.connect(self.remove_selected)
+        selection_tools.addWidget(self.selection_remove)
         self.selection_tools.hide()
         layout.addWidget(self.selection_tools)
         self.selection_bar = SelectionBar(controller.submit if controller is not None else (lambda job: False))
@@ -1796,6 +1854,7 @@ class BrowserTab(QWidget):
         self.grid.selection_changed.connect(self._on_selection_changed)
         self.grid.group_toggled.connect(self._on_group_toggled)
         self.grid.thumbnails_requested.connect(self._request_thumbnails)
+        self.grid.remove_requested.connect(self.remove_selected)
         self.pages.addWidget(self.grid)
         self.preview = PreviewView()
         self.preview.back_requested.connect(self.show_grid)
@@ -1830,6 +1889,9 @@ class BrowserTab(QWidget):
         empty_layout.addWidget(self.retry_button, alignment=Qt.AlignmentFlag.AlignCenter)
         empty_layout.addStretch(1)
         self.pages.addWidget(self.empty_page)
+        self.removed_page = removed_ui.RemovedPage(self._removed_picture)
+        self.removed_page.requested.connect(self._submit_removed)
+        self.pages.addWidget(self.removed_page)
         grid_host = QWidget()
         grid_layout = QVBoxLayout(grid_host)
         grid_layout.setContentsMargins(0, 0, 0, 0)
@@ -1896,7 +1958,10 @@ class BrowserTab(QWidget):
              f"{person.approved_faces} face(s) you put with this name")
             for person in index.people
         ]
-        signature = (index.years, index.months, tuple(albums), tuple(people), tuple(sorted(self._queue_counts.items())), self._queue_mode)
+        signature = (
+            index.years, index.months, tuple(albums), tuple(people), tuple(sorted(self._queue_counts.items())),
+            self._queue_mode, self._removed_count, self._removed_open,
+        )
         if signature == self._tree_signature:
             return
         self._tree_signature = signature
@@ -1912,13 +1977,27 @@ class BrowserTab(QWidget):
                     child.setData(0, Qt.ItemDataRole.UserRole, ("month", (year, month)))
             parent.setExpanded(year == index.years[0])
         # One "To do" entry, only while something waits.
-        waiting = sum(self._queue_counts.get(mode) or 0 for mode in QUEUE_ORDER)
+        waiting = sum(self._queue_counts.get(mode) or 0 for mode in TODO_QUEUES)
         needs = None
         if waiting:
             needs = QTreeWidgetItem(self.tree, [f"To do ({waiting:,})"])
             needs.setData(0, Qt.ItemDataRole.UserRole, ("todo", None))
-            if self._queue_mode:
+            if self._queue_mode in TODO_QUEUES:
                 self.tree.setCurrentItem(needs)
+        # Duplicates and Removed are places of their own, shown while they hold something.
+        copies = sum(self._queue_counts.get(mode) or 0 for mode in DUPLICATE_QUEUES)
+        if copies or self._queue_mode in DUPLICATE_QUEUES:
+            entry = QTreeWidgetItem(self.tree, [f"Duplicates ({copies:,})"])
+            entry.setData(0, Qt.ItemDataRole.UserRole, ("duplicates", None))
+            entry.setToolTip(0, "Photos saved more than once, and photos that look the same")
+            if self._queue_mode in DUPLICATE_QUEUES:
+                self.tree.setCurrentItem(entry)
+        if self._removed_count or self._removed_open:
+            entry = QTreeWidgetItem(self.tree, [f"Removed ({self._removed_count:,})"])
+            entry.setData(0, Qt.ItemDataRole.UserRole, ("removed", None))
+            entry.setToolTip(0, "Photos you took out. They stay here until you delete them or put them back")
+            if self._removed_open:
+                self.tree.setCurrentItem(entry)
         album_root = QTreeWidgetItem(self.tree, ["Albums"])
         event_root = QTreeWidgetItem(self.tree, ["Events"])
         event_years = {}
@@ -1959,6 +2038,10 @@ class BrowserTab(QWidget):
             self.set_filter(BrowserFilter(year=value[0], month=value[1]))
         elif kind == "todo":
             self.open_todo()
+        elif kind == "duplicates":
+            self.open_duplicates()
+        elif kind == "removed":
+            self.open_removed()
         elif kind == "queue":
             self.open_queue(value)
         elif kind == "album":
@@ -1968,21 +2051,47 @@ class BrowserTab(QWidget):
 
     def open_todo(self) -> None:
         """The "To do" entry: the first queue with something waiting (the one open already, if it still has some)."""
-        if self._queue_mode and self._queue_counts.get(self._queue_mode):
+        if self._queue_mode in TODO_QUEUES and self._queue_counts.get(self._queue_mode):
             return
-        for mode in QUEUE_ORDER:
+        for mode in TODO_QUEUES:
             if self._queue_counts.get(mode):
                 self.open_queue(mode)
                 return
+
+    def open_duplicates(self) -> None:
+        """The Duplicates entry: exact copies first, then look-alikes (the one open already, if it still has some)."""
+        if self._queue_mode in DUPLICATE_QUEUES and self._queue_counts.get(self._queue_mode):
+            return
+        for mode in DUPLICATE_QUEUES:
+            if self._queue_counts.get(mode):
+                self.open_queue(mode)
+                return
+        self.open_queue(DUPLICATE_QUEUES[0])
+
+    def open_removed(self) -> None:
+        """The Removed entry: what was taken out, by removal, with Put back and Delete forever."""
+        self._removed_open = True
+        self._queue_mode = None
+        self.removal_notice.hide()
+        self.select_file(None)
+        self.removed_page.show_result(self._removed_result, timezone=self.index.timezone if self.index else None)
+        self.pages.setCurrentWidget(self.removed_page)
+        self.set_filter(BrowserFilter(state=STATE_SET_ASIDE))
+        self._read_removed()
+
+    def _read_removed(self) -> None:
+        if self._controller is not None:
+            self._controller.submit(Job(JobKind.REMOVED_LIST, EVERY_SOURCE))
 
     def _todo_switcher(self) -> QWidget:
         """A row to move between the things waiting; shown only when more than one thing waits."""
         host = QWidget()
         row = QHBoxLayout(host)
         row.setContentsMargins(0, 0, 0, 0)
-        waiting = [mode for mode in QUEUE_ORDER if self._queue_counts.get(mode)]
+        family = DUPLICATE_QUEUES if self._queue_mode in DUPLICATE_QUEUES else TODO_QUEUES
+        waiting = [mode for mode in family if self._queue_counts.get(mode)]
         if len(waiting) > 1:
-            row.addWidget(QLabel("<b>To do</b>"))
+            row.addWidget(QLabel("<b>Duplicates</b>" if family is DUPLICATE_QUEUES else "<b>To do</b>"))
             for mode in waiting:
                 choice = QPushButton(f"{QUEUE_TITLES[mode]} ({self._queue_counts[mode]:,})")
                 choice.setCheckable(True)
@@ -2086,6 +2195,8 @@ class BrowserTab(QWidget):
                 blurb = QLabel(QUEUE_BLURBS.get(self._queue_mode, ""))
                 blurb.setWordWrap(True)
                 self.review_layout.addWidget(blurb)
+            if self._queue_mode in DUPLICATE_QUEUES:
+                self._add_duplicates_header()
             self.cards_host = QWidget()
             self.cards_grid = QGridLayout(self.cards_host)
             self.cards_grid.setContentsMargins(0, 0, 0, 0)
@@ -2101,14 +2212,14 @@ class BrowserTab(QWidget):
                 by_hash.setdefault(member.sha256, []).append(member)
             entries = []
             for copies in by_hash.values():
-                active = [copy for copy in copies if not copy.set_aside]
+                active = [copy for copy in copies if not copy.set_aside and not copy.kept_apart and not copy.waiting_copy]
                 if len(active) > 1:
                     entries.append(_replace(active[0], members=tuple(active[1:]), variants=()))
         else:
             entries = []
             for item in self.index.items:
                 members = flatten_items((item,))
-                active = [member for member in members if not member.set_aside]
+                active = [member for member in members if not member.set_aside and not member.waiting_copy]
                 if len({member.sha256 for member in active}) > 1:
                     entries.append(_replace(active[0], members=tuple(active[1:]), variants=()))
         self._fill_tree(self.index)
@@ -2205,15 +2316,38 @@ class BrowserTab(QWidget):
                     members.addLayout(column, position // 2, position % 2)
                 group_layout = QVBoxLayout()
                 group_layout.addLayout(members)
+                found = self._duplicate_group(card_members)
+                if found is not None:
+                    why = QLabel(found.reason + (f" · frees {library_model.size_words(found.reclaim_bytes)}" if found.reclaim_bytes else ""))
+                    why.setWordWrap(True)
+                    why.setStyleSheet(f"color: {MUTED};")
+                    group_layout.addWidget(why)
+                    by_member = {member.file_id: position for position, member in enumerate(found.members)}
+                    for fact, values in found.differences[:4]:
+                        shown = [values[by_member[member.file_id]] for member in card_members if member.file_id in by_member]
+                        line = QLabel(f"{fact}: " + "  |  ".join(shown))
+                        line.setTextFormat(Qt.TextFormat.PlainText)
+                        line.setWordWrap(True)
+                        line.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+                        group_layout.addWidget(line)
                 actions = QHBoxLayout()
-                set_aside = QPushButton("Set aside the rest")
+                set_aside = QPushButton("Remove the rest")
                 set_aside.setEnabled(group.checkedId() != -1 and self._pending_card is None)
                 group.idClicked.connect(lambda keeper, button=set_aside, lead=lead: (button.setEnabled(self._pending_card is None), self._keeper_choices.__setitem__(lead, keeper)))
                 group_ref = f"d{item.sha256}" if self._queue_mode == "duplicates" else f"v{item.variant_group}"
                 # Nothing is deleted and the copies can be put back, so one click does it.
-                set_aside.setToolTip("Moves the other copies to the set-aside folder. You can put them back.")
+                set_aside.setToolTip("Moves the other copies to Removed. You can put them back.")
                 set_aside.clicked.connect(lambda _checked=False, buttons=group, ref=group_ref, card_key=lead: self._keep_group(buttons.checkedId(), ref, card_key))
                 actions.addWidget(set_aside)
+                if found is not None:
+                    compare = QPushButton("Compare…")
+                    compare.setToolTip("Look at them side by side, larger, with what differs.")
+                    compare.clicked.connect(lambda _checked=False, chosen=found, card_key=lead: self._compare_group(chosen, card_key))
+                    actions.addWidget(compare)
+                    leave = QPushButton("Keep all" if found.kind == KIND_EXACT else "Not the same photo")
+                    leave.setToolTip("Leave these as they are. PhotoFlow will not suggest them again.")
+                    leave.clicked.connect(lambda _checked=False, chosen=found: self._dismiss_group(chosen))
+                    actions.addWidget(leave)
                 message = QLabel(self._card_status.get(lead, ""))
                 message.setWordWrap(True)
                 if blocked_staged:
@@ -2428,12 +2562,184 @@ class BrowserTab(QWidget):
         member = next((item for item in self.grid.model.all_items if item.file_id == file_id), None)
         if member is None or self._controller is None:
             return
-        self._card_status[card_key] = "Setting the other copies aside…"
+        self._card_status[card_key] = "Removing the other copies…"
         self._pending_card = (file_id, card_key)
         if not self._controller.submit(Job(JobKind.CONSOLIDATE, member.account, file_id=file_id, value=group_ref)):
             self._pending_card = None
-            self._card_status[card_key] = "Could not set copies aside. Please try again."
+            self._card_status[card_key] = "Could not remove the other copies. Please try again."
         self._render_queue()
+
+    # -- duplicates --------------------------------------------------------
+
+    def _duplicates_view(self):
+        """Every group of copies among the files the grid was last given."""
+        return build_duplicates(self.grid.model.all_items)
+
+    def _duplicate_group(self, card_members):
+        """The group a card stands for (its reason, what differs, what removing the extras frees), or None."""
+        wanted = frozenset(member.file_id for member in card_members)
+        view = self._duplicates_view()
+        groups = view.exact if self._queue_mode == "duplicates" else view.lookalike
+        return next((group for group in groups if frozenset(m.file_id for m in group.members) == wanted), None)
+
+    def _add_duplicates_header(self) -> None:
+        """What the duplicates add up to, and the one approval for every set of exact copies."""
+        view = self._duplicates_view()
+        if self._queue_mode == "duplicates":
+            ready = view.ready_exact
+            words = library_model.duplicates_heading(len(view.exact), sum(g.extra for g in view.exact), 0, sum(g.reclaim_bytes for g in view.exact))
+        else:
+            ready = ()
+            words = library_model.duplicates_heading(0, 0, len(view.lookalike), sum(g.reclaim_bytes for g in view.lookalike))
+        total = QLabel(words)
+        total.setWordWrap(True)
+        self.duplicates_total = total
+        self.review_layout.addWidget(total)
+        self.remove_exact_button = None
+        if len(ready) > 1:
+            extra = sum(group.extra for group in ready)
+            button = QPushButton(
+                f"Remove all {extra:,} extra exact copies ({library_model.size_words(sum(g.reclaim_bytes for g in ready))})"
+            )
+            button.setToolTip(
+                "For every set of identical files, keeps the oldest copy in your folders and moves the others to "
+                "Removed. They are byte for byte the same, and you can put them back."
+            )
+            button.clicked.connect(self._remove_all_exact)
+            self.remove_exact_button = button
+            self.review_layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
+
+    def _remove_all_exact(self) -> None:
+        """One approval for every set of exact copies: the suggested copy of each stays, the rest go to Removed."""
+        ready = self._duplicates_view().ready_exact
+        if not ready or self._controller is None:
+            return
+        extra = sum(group.extra for group in ready)
+        dialog = removed_ui.ConfirmDialog(
+            f"Remove {library_model.count_words(extra, 'extra copy', 'extra copies')}?",
+            f"{library_model.count_words(len(ready), 'photo has', 'photos have')} identical copies. One copy of each stays "
+            "in your photos, the oldest one, and it stays in every album the others were in.\n\n"
+            "The others go to Removed. You can put them back any time until you empty Removed.",
+            f"Remove {extra:,}",
+            parent=self,
+        )
+        if removed_ui.ask(dialog) != QDialog.DialogCode.Accepted:
+            return
+        ids = tuple(int(group.keeper_id) for group in ready)
+        if self._controller.submit(Job(JobKind.BATCH, EVERY_SOURCE, batch=BatchRequest(ACTION_CONSOLIDATE, ids, CONSOLIDATE_EXACT))):
+            self._bulk_duplicates = True
+            self.notice.setText("Removing the extra copies…")
+            self.notice.show()
+
+    def _compare_group(self, group, card_key: int) -> None:
+        dialog = removed_ui.CompareCopiesDialog(group, self._compare_picture, parent=self)
+        if removed_ui.ask(dialog) != QDialog.DialogCode.Accepted or dialog.decision is None:
+            return
+        what, value = dialog.decision
+        if what == "keep":
+            self._keeper_choices[card_key] = int(value)
+            self._keep_group(int(value), group.ref, card_key)
+        else:
+            self._dismiss_group(group)
+
+    def _dismiss_group(self, group) -> None:
+        if self._controller is None:
+            return
+        request = RemovedRequest(
+            DISMISS, ids=tuple(member.file_id for member in group.members), kind=group.kind,
+            how=HOW_KEEP_ALL if group.kind == KIND_EXACT else HOW_NOT_SAME,
+        )
+        if self._controller.submit(Job(JobKind.REMOVED_ACTION, EVERY_SOURCE, removed=request)):
+            self.notice.setText("PhotoFlow will not suggest those again.")
+            self.notice.show()
+
+    def _compare_picture(self, item: BrowserItem, size: int) -> QWidget:
+        """One side of the Compare dialog: the preview-size picture when it is made, else the grid's."""
+        label = QLabel("Photo unavailable")
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        label.setMinimumSize(size, int(size * 0.75))
+        pixmap = None
+        cache = self.grid.cache
+        if cache is not None:
+            lookup = cache.lookup(item.file_id, item.sha256, SIZE_PREVIEW)
+            if lookup.ready and lookup.path is not None:
+                pixmap = QPixmap(str(lookup.path))
+        if pixmap is None or pixmap.isNull():
+            pixmap = self.grid._pixmap_for(item)
+        if pixmap is not None and not pixmap.isNull():
+            label.setPixmap(pixmap.scaled(size, int(size * 0.75), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        return label
+
+    # -- remove ------------------------------------------------------------
+
+    def _removal_label(self, count: int) -> str:
+        """What the owner removed, in the words the filters showed: `214 photos: Screenshots, 2025`."""
+        words = [text for text in self.chips.labels() if text]
+        head = library_model.count_words(count, "photo", "photos")
+        return f"{head}: {', '.join(words)}" if words else head
+
+    def remove_selected(self) -> None:
+        """The Remove button, the Delete key and the menu: take the selection out of the library, into Removed.
+
+        A small removal of plain photos is one click, because one click
+        puts it back. A large one, or one that takes photos out of an album
+        or a book year, or includes photos whose kind is only a guess, is
+        asked about first.
+        """
+        if self._controller is None or self._removed_open:
+            return
+        items = [item for item in self.grid.selected_items() if not item.set_aside]
+        if not items:
+            return
+        waiting = [item for item in items if not item.placed]
+        items = [item for item in items if item.placed]
+        if not items:
+            self.notice.setText(
+                "Those photos are still waiting for a date, so they are not in your folders yet. Give them a date first."
+            )
+            self.notice.show()
+            return
+        book_years = {album.id for album in (self.index.albums if self.index is not None else ()) if album.book_year}
+        in_book = sum(1 for item in items if any(album_id in book_years for album_id, _name in item.albums))
+        in_albums = sum(1 for item in items if any(album_id not in book_years for album_id, _name in item.albums))
+        unsure = sum(1 for item in items if item.kind_guess)
+        question = library_model.remove_confirmation(len(items), unsure=unsure, in_albums=in_albums, in_book=in_book)
+        if question is not None:
+            title, body, action = question
+            dialog = removed_ui.ConfirmDialog(title, body, action, danger=True, parent=self)
+            if removed_ui.ask(dialog) != QDialog.DialogCode.Accepted:
+                return
+        ids = tuple(item.file_id for item in items)
+        request = RemovedRequest(REMOVE, ids=ids, label=self._removal_label(len(ids)))
+        if self._controller.submit(Job(JobKind.REMOVED_ACTION, EVERY_SOURCE, removed=request)):
+            self.removal_notice.hide()
+            skipped = f" {library_model.count_words(len(waiting), 'photo', 'photos')} still waiting for a date left alone." if waiting else ""
+            self.notice.setText(f"Removing {library_model.count_words(len(ids), 'photo', 'photos')}…{skipped}")
+            self.notice.show()
+            self.select_file(None)
+
+    def _undo_removal(self) -> None:
+        if self._last_removal and self._controller is not None:
+            if self._controller.submit(Job(JobKind.REMOVED_ACTION, EVERY_SOURCE, removed=RemovedRequest(RESTORE, group=self._last_removal))):
+                self.removal_notice.hide()
+                self.notice.setText("Putting them back…")
+                self.notice.show()
+
+    def _submit_removed(self, request) -> None:
+        if self._controller is None or not self._controller.submit(Job(JobKind.REMOVED_ACTION, EVERY_SOURCE, removed=request)):
+            self.removed_page.show_result(self._removed_result)
+            self.removed_page.say("PhotoFlow is busy. Try that again in a moment.", bad=True)
+
+    def _removed_picture(self, file_id: int):
+        """One removed photo's picture for its card, or None when the grid has no such file."""
+        item = next((item for item in self.grid.model.all_items if item.file_id == file_id), None)
+        return self._review_picture(item) if item is not None else None
+
+    def _show_removed(self) -> None:
+        self._review_images = {}
+        self.removed_page.show_result(self._removed_result, timezone=self.index.timezone if self.index else None)
+        if self._review_images:
+            self._request_thumbnails(sorted(self._review_images))
 
     def _set_cell_size(self, size: int) -> None:
         self.grid.model.cell = size
@@ -2471,9 +2777,9 @@ class BrowserTab(QWidget):
         menu.addAction("Remove from album…", lambda: self._open_selection_action(self.selection_bar.remove_album_button))
         menu.addSeparator()
         if len(self.grid.selection) <= 1:
-            menu.addAction("Keep this one and set the others aside", self._keep_selection)
+            menu.addAction("Keep this one and remove the other copies", self._keep_selection)
         else:
-            menu.addAction("Set aside extra copies", lambda: self._open_selection_action(self.selection_bar.consolidate_button))
+            menu.addAction("Remove extra copies", lambda: self._open_selection_action(self.selection_bar.consolidate_button))
 
         selected_items = self.grid.selected_items()
         all_excluded = bool(selected_items) and all(item.export_excluded for item in selected_items)
@@ -2491,6 +2797,9 @@ class BrowserTab(QWidget):
         menu.addAction("Details", lambda: self.show_inspector(True))
         menu.addAction("More actions…", self.selection_dialog.show)
         menu.addAction("Clear selection", lambda: self.select_file(None))
+        menu.addSeparator()
+        count = len(self.grid.selection)
+        menu.addAction("Remove…" if count != 1 else "Remove", self.remove_selected)
         self._context_menu = menu
         menu.popup(self.grid.viewport().mapToGlobal(point))
 
@@ -2564,7 +2873,10 @@ class BrowserTab(QWidget):
         if not self._controller.submit(job):
             self._refresh_pending = False
             return
-        if not self._queue_mode and self.pages.currentWidget() is not self.preview and (self.index is None or self.index.filter != self.filter):
+        if (
+            not self._queue_mode and not self._removed_open and self.pages.currentWidget() is not self.preview
+            and (self.index is None or self.index.filter != self.filter)
+        ):
             self._show_message("Loading your photos…")
 
     def set_filter(self, browser_filter: BrowserFilter, *, requery: bool = True, select_ids=None) -> None:
@@ -2582,6 +2894,9 @@ class BrowserTab(QWidget):
         expected = {"dates": STATE_NEEDS_REVIEW, "variants": STATE_VARIANT, "duplicates": STATE_DUPLICATE, "missing": None}.get(self._queue_mode)
         if self._queue_mode and browser_filter.state != expected:
             self._queue_mode = None
+            self.pages.setCurrentWidget(self.grid)
+        if self._removed_open and browser_filter.state != STATE_SET_ASIDE:
+            self._removed_open = False
             self.pages.setCurrentWidget(self.grid)
         self.filters.set_filter(browser_filter)
         albums = self.index.albums if self.index is not None else ()
@@ -2615,13 +2930,17 @@ class BrowserTab(QWidget):
         self._last_loaded_at = datetime.now()
         if index.queue_counts:
             self._queue_counts.update(index.queue_counts)
+        self._removed_count = index.removed
         self.inspector.setVisible(index.total != 0 and self.inspector_button.isChecked())
         self.grid.set_index(index)
         if self._queue_mode and index.filter == self.filter:
             self._render_queue()
             self.pages.setCurrentWidget(self.review_scroll)
         self.preview.attach(self.grid.model, self.grid.cache)
-        if not self._queue_mode and self.pages.currentWidget() != self.preview:
+        if self._removed_open and index.filter == self.filter:
+            self._show_removed()
+            self.pages.setCurrentWidget(self.removed_page)
+        elif not self._queue_mode and self.pages.currentWidget() != self.preview:
             if index.total == 0:
                 self._show_message("<b>No photos yet</b><br><span style='color:#666;'>Check for new photos from Home, or add a folder from this computer.</span>", sync=True, import_folder=True)
             elif index.matched == 0:
@@ -2639,6 +2958,7 @@ class BrowserTab(QWidget):
         self._sync_event_bar()
         self.selection_bar.set_albums(index.albums, self.filter.album)
         self._fill_tree(index)
+        self._sync_selection_tools()
         months = len(self.grid.model.sections)
         month_word = f"{months} month{'s' if months != 1 else ''}"
         if index.total == 0:
@@ -2656,12 +2976,16 @@ class BrowserTab(QWidget):
         if index.note:
             # Slice 19: one line on the semantic layer, from the search itself.
             self._summary_base += f"; search: {index.note.replace('catalog words', 'words')}"
-        if self._queue_mode:
-            self._summary_base = f"To do: {QUEUE_TITLES[self._queue_mode]}"
+        if self._removed_open:
+            self._summary_base = "Removed"
+            self.chips.hide()
+        elif self._queue_mode:
+            family = "Duplicates" if self._queue_mode in DUPLICATE_QUEUES else "To do"
+            self._summary_base = f"{family}: {QUEUE_TITLES[self._queue_mode]}"
             self.chips.hide()
         else:
             self.chips.show_filter(index.filter, count_text, index.albums, index.parsed, index.people)
-        if not self.summary.text().startswith(("The date was saved", "Copies set aside")):
+        if not self.summary.text().startswith(("The date was saved", "Extra copies removed")):
             self.summary.setText(self._summary_base)
         if self.pages.currentIndex() == PAGE_PREVIEW and self.preview.index is not None:
             if self.preview.index < len(self.grid.model):
@@ -2784,6 +3108,14 @@ class BrowserTab(QWidget):
                 else:
                     self._show_message(f"Couldn't read your photos ({reason}). Try again.", retry=True)
             return
+        if kind == JobKind.REMOVED_LIST:
+            if isinstance(result.payload, RemovedResult):
+                self._removed_result = result.payload
+                if self._removed_open:
+                    self._show_removed()
+            return
+        if kind == JobKind.REMOVED_ACTION:
+            self._on_removed_action(result)
         if kind == JobKind.INSPECT:
             self._inspect_pending = None
             wanted = self.grid.selected_file_id if len(self.grid.selection) <= 1 else None
@@ -2852,6 +3184,15 @@ class BrowserTab(QWidget):
             # Slice 14: the report with every file's outcome lands in the
             # selection bar; the refused list is kept for re-selection, and
             # the refresh below re-reads the grid.
+            if isinstance(result.payload, BatchReport) and self._bulk_duplicates:
+                self._bulk_duplicates = False
+                report = result.payload
+                self.notice.setText(
+                    f"Extra copies removed from {library_model.count_words(report.applied, 'photo', 'photos')}. "
+                    "You can put them back from Removed."
+                    + (f" {library_model.count_words(len(report.refused_ids), 'photo', 'photos')} could not be cleaned up." if report.refused_ids else "")
+                )
+                self.notice.show()
             if isinstance(result.payload, BatchReport):
                 self.selection_bar.show_report(result.payload)
                 if self._queue_mode == "dates":
@@ -2894,8 +3235,8 @@ class BrowserTab(QWidget):
         if kind == JobKind.CONSOLIDATE and self._pending_card and result.job.file_id == self._pending_card[0]:
             _, key = self._pending_card
             self._pending_card = None
-            self._card_status[key] = ("Copies set aside. You can undo this from the photo details." if result.ok
-                                      else "Could not set copies aside. Make sure each copy is in your folders, then try again.")
+            self._card_status[key] = ("Extra copies removed. You can put them back from Removed." if result.ok
+                                      else "Could not remove the other copies. Make sure each copy is in your folders, then try again.")
             if result.ok:
                 self._notice = self._card_status[key]
                 self.notice.setText(self._notice)
@@ -2924,6 +3265,29 @@ class BrowserTab(QWidget):
             return
         # Any run that finished may have added, placed or marked files.
         self.request_refresh()
+
+    def _on_removed_action(self, result) -> None:
+        """A remove, put back, delete or "leave alone" finished: say what happened; the refresh that follows redraws."""
+        payload = result.payload if isinstance(result.payload, RemovedResult) else None
+        if payload is None:
+            self.notice.setText(result.message or "That could not be done. Please try again.")
+            self.notice.show()
+            self.removed_page.show_result(self._removed_result)
+            return
+        self._removed_result = payload
+        words = library_model.removed_words(payload)
+        if payload.action == REMOVE and payload.done:
+            self._last_removal = payload.removal_ref
+            self.notice.hide()
+            self.removal_text.setText(words)
+            self.removal_undo.setVisible(bool(self._last_removal))
+            self.removal_notice.show()
+        else:
+            self.removal_notice.hide()
+            self.notice.setText(words)
+            self.notice.setVisible(bool(words))
+        if self._removed_open:
+            self._show_removed()
 
     # -- the inspector -----------------------------------------------------
 
@@ -2985,8 +3349,7 @@ class BrowserTab(QWidget):
         self.selection_bar.show_selection(items)
         self._sync_event_bar()
         self.actions_button.setEnabled(bool(items))
-        self.selection_tools.setVisible(bool(items))
-        self.selection_count.setText(f"{len(items)} selected")
+        self._sync_selection_tools(items)
         if len(items) > 1:
             self.inspector.clear()
             zone = self.index.timezone if self.index else "UTC"
@@ -3008,6 +3371,29 @@ class BrowserTab(QWidget):
             # file that left the grid with a new read is not this case; the
             # render says it is gone.
             self.inspector.clear()
+
+    def _sync_selection_tools(self, items=None) -> None:
+        """The row above the grid: what is selected and what can be done with it.
+
+        With filters on and nothing selected it still offers "Select all
+        N", so a filtered set (every screenshot of one year) is two clicks
+        from being acted on.
+        """
+        items = self.grid.selected_items() if items is None else items
+        shown = len(self.grid.model.all_items) if self.grid.model is not None else 0
+        filtered = self.index is not None and self.index.filter.active and not self._queue_mode and not self._removed_open
+        offer_all = bool(filtered and shown and len(items) < shown)
+        self.selection_tools.setVisible(bool(items) or offer_all)
+        self.selection_count.setText(f"{len(items):,} selected" if items else "")
+        self.selection_count.setVisible(bool(items))
+        self.selection_all.setVisible(offer_all)
+        self.selection_all.setText(f"Select all {shown:,}")
+        for button in (self.selection_date, self.selection_album, self.selection_kind, self.selection_more,
+                       self.selection_clear, self.selection_remove):
+            button.setVisible(bool(items))
+        removable = sum(1 for item in items if item.placed and not item.set_aside)
+        self.selection_remove.setEnabled(removable > 0)
+        self.selection_remove.setText(library_model.remove_label(len(items)))
 
     def _on_cell_selected(self, index: int) -> None:
         if len(self.grid.selection) > 1:

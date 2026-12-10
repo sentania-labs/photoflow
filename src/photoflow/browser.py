@@ -203,7 +203,7 @@ STATE_LABELS = {
     STATE_DAMAGED: "Missing or modified",
     STATE_VARIANT: "Variants",
     STATE_CORRECTED: "Corrected by you",
-    STATE_SET_ASIDE: "Set aside",
+    STATE_SET_ASIDE: "Removed",
 }
 
 #: The date confidences the filter offers (`photoflow.metadata` vocabulary).
@@ -272,14 +272,20 @@ class BrowserItem:
     #: Slice 13: the file's kind (the owner's word, else the pass's
     #: judgement of the current bytes); None when not judged.
     kind: str | None = None
+    #: The kind is a low-confidence judgement the owner has not confirmed.
+    kind_guess: bool = False
     #: Slice 12: the current decision is the owner's correction.
     corrected: bool = False
     #: Slice 14: the hold's reason while the file is held; the candidate
     #: dates (the hold's, else the decision's) as stored JSON.
     review_reason: str | None = None
     candidates_json: str | None = None
-    #: Slice 15: the file sits in the set-aside folder by a consolidation.
+    #: Slice 15: the file sits in the Removed folder (a consolidation's extra
+    #: copy, or a file the owner removed: `photoflow.remove`).
     set_aside: bool = False
+    #: The owner looked at this file's group of copies and said to keep them
+    #: all (`photoflow.duplicates.dismiss`): it is no longer offered as a duplicate.
+    kept_apart: bool = False
     #: Slice 16: the albums the file is in, `(album id, name)` each, book
     #: years first then the owner's.
     albums: tuple[tuple[int, str], ...] = ()
@@ -349,8 +355,19 @@ class BrowserItem:
         return self.verify_class in DAMAGED_CLASSES
 
     @property
+    def waiting_copy(self) -> bool:
+        """A second copy of a picture the library already holds, kept outside it on purpose.
+
+        The placement pass marks it and leaves it in the waiting folder
+        (`photoflow.place`, the cross-source duplicate rule). It takes no
+        room in the library and there is nothing for the owner to decide
+        about it, so it is not one of the copies a duplicate group offers.
+        """
+        return self.duplicate and not self.placed and not self.set_aside
+
+    @property
     def in_duplicate_group(self) -> bool:
-        return self.copies > 1 or self.duplicate
+        return (self.copies > 1 or self.duplicate) and not self.kept_apart
 
     @property
     def in_variant_group(self) -> bool:
@@ -678,6 +695,11 @@ class BrowserIndex:
     #: month nodes.
     months: tuple[tuple[str, str, int], ...] = ()
     queue_counts: dict[str, int] = field(default_factory=dict)
+    #: How many files sit in Removed (`photoflow.remove`) and their bytes,
+    #: whatever the filter: the library tree's Removed entry. They are not
+    #: in `items`, `total` or `months` unless the filter's state asks for them.
+    removed: int = 0
+    removed_bytes: int = 0
 
     def __post_init__(self) -> None:
         if self.total < 0:
@@ -790,6 +812,7 @@ def item_from_row(
         variant_keeper=row.variant_keeper,
         corrected=row.corrected,
         kind=row.kind,
+        kind_guess=row.kind_guess,
         review_reason=row.review_reason,
         candidates_json=row.candidates_json,
         set_aside=row.set_aside,
@@ -1048,8 +1071,26 @@ def build_browser(
     # is by the year and month read in the configured zone, so sort again
     # on that, newest first, keeping the catalog's order inside a month.
     items.sort(key=_sort_key)
-    years = tuple(sorted({item.year for item in items if item.year is not None}, reverse=True))
     chosen = browser_filter or BrowserFilter()
+    # A removed file is out of the collection: not in the grid, the counts,
+    # the months or the To do lists. Only the Removed view (the filter's
+    # state) reads them, and then it reads nothing else.
+    in_removed = [item for item in items if item.set_aside]
+    removed_count = len(in_removed)
+    removed_bytes = sum(int(item.byte_size or 0) for item in in_removed)
+    if chosen.state == STATE_SET_ASIDE:
+        items = in_removed
+    else:
+        from photoflow.duplicates import apply_dismissals
+
+        present = Counter(item.sha256 for item in items if not item.set_aside)
+        items = [
+            item if item.copies == present[item.sha256] else replace(item, copies=present[item.sha256])
+            for item in items
+            if not item.set_aside
+        ]
+        items = apply_dismissals(items, catalog.dismissed_duplicate_groups())
+    years = tuple(sorted({item.year for item in items if item.year is not None}, reverse=True))
     albums = tuple(catalog.albums())
     people = tuple(person for person in catalog.people() if person.approved)
     selection = select_items(
@@ -1072,6 +1113,8 @@ def build_browser(
         tags=tuple(catalog.tag_counts()),
         months=month_counts(items),
         queue_counts=queue_counts_from_items(items),
+        removed=removed_count,
+        removed_bytes=removed_bytes,
     )
 
 
@@ -1083,13 +1126,19 @@ def queue_counts_from_items(items: Sequence[BrowserItem]) -> dict[str, int]:
     by_hash: dict[str, list[BrowserItem]] = {}
     for item in items:
         by_hash.setdefault(item.sha256, []).append(item)
-    duplicates = sum(1 for copies in by_hash.values() if len([c for c in copies if not c.set_aside]) > 1)
+    duplicates = sum(
+        1
+        for copies in by_hash.values()
+        if len([c for c in copies if not c.set_aside and not c.kept_apart and not c.waiting_copy]) > 1
+    )
 
     by_variant: dict[int, list[BrowserItem]] = {}
     for item in items:
         if item.variant_group is not None:
             by_variant.setdefault(item.variant_group, []).append(item)
-    variants = sum(1 for group in by_variant.values() if len({m.sha256 for m in group if not m.set_aside}) > 1)
+    variants = sum(
+        1 for group in by_variant.values() if len({m.sha256 for m in group if not m.set_aside and not m.waiting_copy}) > 1
+    )
 
     return {
         "dates": dates,

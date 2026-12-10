@@ -100,7 +100,7 @@ def plain_config_error(exc: ConfigError) -> str:
         )
     if "separate folders" in text or " is inside " in text:
         return (
-            "Those folders overlap. Your photos, the waiting folder, thumbnails, the photo book copies "
+            "Those folders overlap. Your photos, your videos, the waiting folder, thumbnails, the photo book copies "
             "and the folders you add must each be separate, with none inside another."
         )
     if text.startswith(("could not write config", "could not read config")):
@@ -136,7 +136,11 @@ def update_config_dict(raw: dict[str, Any], config: Config) -> dict[str, Any]:
     paths["audit_log_dir"] = str(config.audit_log_dir)
     paths["library_root"] = str(config.library_root)
 
-    for key, value in (("thumbnails_root", config.thumbnails_root), ("export_root", config.export_root)):
+    for key, value in (
+        ("thumbnails_root", config.thumbnails_root),
+        ("export_root", config.export_root),
+        ("videos_root", getattr(config, "videos_root", None)),
+    ):
         if value is None:
             paths.pop(key, None)
         else:
@@ -156,11 +160,14 @@ def update_config_dict(raw: dict[str, Any], config: Config) -> dict[str, Any]:
 
     if isinstance(raw.get("library"), dict):
         raw["library"].pop("book_year_start", None)
-    if "library" in raw or config.name_format != DEFAULT_NAME_FORMAT:
+    clips_with_photo = bool(getattr(config, "live_clips_with_photo", True))
+    if "library" in raw or config.name_format != DEFAULT_NAME_FORMAT or not clips_with_photo:
         library = raw.setdefault("library", {})
         if isinstance(library, dict):
             if config.name_format != DEFAULT_NAME_FORMAT or "name_format" in library:
                 library["name_format"] = config.name_format
+            if not clips_with_photo or "live_clips_with_photo" in library:
+                library["live_clips_with_photo"] = clips_with_photo
             if not library:
                 del raw["library"]
 

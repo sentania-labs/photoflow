@@ -569,7 +569,7 @@ def test_the_browser_dashboard_and_status_show_the_set_aside_copies(config, cata
     [aside] = build_browser(config, catalog, BrowserFilter(state=STATE_SET_ASIDE)).items
     assert aside.file_id == second.id and aside.set_aside and not aside.placed
     assert build_browser(config, catalog, BrowserFilter(state=STATE_STAGING)).matched == 0, "set aside is not staging"
-    assert ("state", "Set aside") in BrowserFilter(state=STATE_SET_ASIDE).chips()
+    assert ("state", "Removed") in BrowserFilter(state=STATE_SET_ASIDE).chips()
     dashboard = build_dashboard(config, catalog)
     assert dashboard.set_aside.files == 1 and dashboard.set_aside.bytes == second.byte_size
     assert dashboard.set_aside.consolidations == 1

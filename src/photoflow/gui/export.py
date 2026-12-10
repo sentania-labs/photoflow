@@ -127,7 +127,7 @@ EXCLUSION_DISPLAY = {
     REASON_NOT_IN_LIBRARY: ("not in your folders yet", "They go into your folders at the next check for new photos", "home"),
     REASON_NO_DATE: ("with no date", "No date could be found", "dates"),
     REASON_MISSING: ("missing from your folders", "PhotoFlow cannot find the file", None),
-    REASON_SET_ASIDE: ("copies set aside", "Set aside as a copy", None),
+    REASON_SET_ASIDE: ("removed", "You removed it, or it was an extra copy", None),
 }
 
 EXCLUSION_ACTIONS = {"dates": "Choose dates", "show": "Show them", "home": "Open Home"}

@@ -355,7 +355,7 @@ def test_a_catalog_from_before_the_positions_were_kept_is_migrated_with_a_backup
         catalog.conn.execute("DROP TABLE icloud_listing_state")
         catalog.conn.execute("UPDATE schema_version SET version = 23")
     with Catalog(db) as catalog:
-        assert catalog.schema_version == SCHEMA_VERSION == 27
+        assert catalog.schema_version == SCHEMA_VERSION == 28
         columns = {row[1] for row in catalog.conn.execute("PRAGMA table_info(icloud_inventory)")}
         assert {"walk_rank", "walk_record_id", "full_rank", "full_record_id"} <= columns
         assert catalog.listing_state("primary") is None

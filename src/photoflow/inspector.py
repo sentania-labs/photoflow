@@ -422,8 +422,9 @@ class InspectorFacts:
         if self.placed:
             return "placed in the library"
         if self.set_aside:
-            who = f"consolidation {self.consolidation.consolidation_id}" if self.consolidation is not None else "a consolidation"
-            return f"set aside by {who}; Undo consolidation puts it back"
+            if self.consolidation is None:
+                return "in Removed; Put back, in Removed, returns it to your photos"
+            return f"set aside by consolidation {self.consolidation.consolidation_id}; Undo consolidation puts it back"
         if self.duplicate_of is not None:
             return f"duplicate, kept in staging (the library holds file {self.duplicate_of})"
         if self.held:

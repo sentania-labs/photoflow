@@ -14,7 +14,10 @@ The inspector offers the same two actions on a file in a group
 (`photoflow.gui.consolidation_model`), and the Browser's selection bar
 offers the batch form (`photoflow.batch`, action `consolidate`). The
 action never runs on its own: `photoflow sync` never calls it, no pass
-ever does, and nothing here deletes a file.
+ever does, and nothing here deletes a file. In the window the set-aside
+folder is called Removed (`photoflow.remove`): the copies set aside here
+are listed there beside the files the owner removed, and can be put back
+or, by a separate explicit act, deleted for good (steering spec 4.4).
 
 The owner's rules, and how each is kept:
 
@@ -34,8 +37,10 @@ The owner's rules, and how each is kept:
   crash at any step is recovered by `place.recover_open_moves`, run by
   whichever command comes next; a crash between the decision and the
   journal leaves the decision recorded and the move not begun, and a
-  rerun of the same command finishes it. The kept copy keeps its place.
-  The owner empties the set-aside folder himself, outside PhotoFlow.
+  rerun of the same command finishes it. The kept copy keeps its place,
+  and is put in every album of the owner's (and every event) a copy
+  leaving was in. Nothing in the set-aside folder expires; only the owner
+  empties it, from Removed (`photoflow.remove.delete_forever`) or by hand.
 * **Recoverable.** `undo_consolidation` moves every set-aside copy back to
   its library path through the same journal (reason `set_aside_restored`),
   marks the consolidation undone, and leaves the row so the chain of
@@ -45,8 +50,11 @@ The owner's rules, and how each is kept:
   with "set-aside copy gone". Repeated consolidate and undo never lose a
   file.
 * **A copy still in staging is never touched.** A group with a member
-  that is not in the library (held, pending, a staged duplicate, or set
-  aside by another consolidation) is refused whole, with that reason.
+  that is not in the library (held, pending, or set aside by another
+  consolidation) is refused whole, with that reason. The one exception is
+  a copy the placement pass marked a duplicate and kept out of the library
+  because the library already holds its bytes: it is not one of the copies
+  in the folders, so it is left where it is and the group goes ahead.
   Live Photo halves move with their still, and a half still in staging
   refuses the group the same way.
 
@@ -350,6 +358,17 @@ def members_to_move(catalog: Catalog, group: Group, keeper_id: int) -> list[Copy
             if copy.id is None or copy.id in seen or copy.id in keep_ids:
                 continue
             seen.add(copy.id)
+            if catalog.is_set_aside(copy):
+                # Already out of the library: removed by the owner, set
+                # aside by an earlier decision, or deleted for good from
+                # Removed. There is nothing of it left to set aside.
+                continue
+            if not catalog.is_placed(copy) and catalog.current_duplicate_for(copy) is not None:
+                # A copy another source still holds, marked and kept out of
+                # the library by the placement pass. It was never in the
+                # folders, so there is nothing of it to set aside; it stays
+                # where it is, untouched, and does not hold the group up.
+                continue
             if not catalog.is_placed(copy):
                 where = _where(catalog, copy)
                 what = "Live Photo half" if copy.id != member.id else "copy"
@@ -477,7 +496,11 @@ def consolidate_group(
                 f"{group_label(ref)} is already consolidated keeping file {active.keeper_file_id} "
                 f"(consolidation {active.id}); undo it first",
             )
-        return _settle(config, active, ref, catalog=catalog, sink=sink, stream=stream)
+        if not is_settled(catalog, active) or not _more_to_move(catalog, loaded, keep):
+            return _settle(config, active, ref, catalog=catalog, sink=sink, stream=stream)
+        # Settled, and a copy has joined the group since (a new download, a
+        # file copied in by hand): the same keeper, a further consolidation
+        # of its own, undone on its own.
     try:
         members_to_move(catalog, loaded, keep)
     except ConsolidateError as exc:
@@ -530,9 +553,42 @@ def consolidate_group(
             "evidence": list(loaded.evidence),
         },
     )
+    _carry_albums(catalog, sink, consolidation_id, keep, [copy for copy, _dest in planned])
     row = catalog.consolidation(consolidation_id)
     assert row is not None
     return _settle(config, row, ref, catalog=catalog, sink=sink, stream=stream, report=report, fresh=True)
+
+
+def _more_to_move(catalog: Catalog, group: Group, keeper_id: int) -> bool:
+    """Whether keeping `keeper_id` would still set a library copy of the group aside."""
+    try:
+        return bool(members_to_move(catalog, group, keeper_id))
+    except ConsolidateError:
+        return False
+
+
+def _carry_albums(catalog: Catalog, sink: AuditSink, consolidation_id: int, keeper_id: int, moving: list[CopyRecord]) -> None:
+    """Put the kept copy in every album of the owner's (and every event) a copy going to Removed is in.
+
+    The owner put the picture in the album, not one particular file of it,
+    so the picture stays in the album when that file leaves. Book years are
+    left alone: their members follow the files' dates. The removed copies
+    keep their own memberships, so putting one back changes nothing.
+    """
+    added: list[int] = []
+    for copy in moving:
+        if copy.id is None:
+            continue
+        for album in catalog.albums_of_file(copy.id):
+            if album.book_year:
+                continue
+            if catalog.add_album_member(album.id, keeper_id):
+                added.append(album.id)
+    if added:
+        sink.emit(
+            "consolidate.albums_carried",
+            {"consolidation_id": consolidation_id, "keeper_file_id": keeper_id, "album_ids": sorted(set(added))},
+        )
 
 
 def _settle(
@@ -667,9 +723,17 @@ def undo_consolidation(
     restored: list[int] = []
     gone: list[tuple[ConsolidationMemberRow, str]] = []
     to_restore: list[tuple[ConsolidationMemberRow, CopyRecord]] = []
+    deleted_for_good = catalog.library_removed_ids()
+    if not Path(config.library_root).is_dir():
+        # An unplugged drive is not a lost copy: nothing is marked gone.
+        raise _refused(sink, ref, f"your photos folder can't be reached right now; {group_label(ref)} was left as it is")
     for member in row.members:
         if member.state == CONSOLIDATION_RESTORED:
             restored.append(member.file_id)
+            continue
+        if member.file_id in deleted_for_good:
+            # The owner deleted this copy for good from Removed. That was
+            # his decision about one file; the others still come back.
             continue
         copy = catalog.copy_by_id(member.file_id)
         if copy is None:
@@ -691,6 +755,10 @@ def undo_consolidation(
             note += "; file " + ", ".join(str(i) for i in restored) + " already back in the library"
         catalog.note_consolidation(row.id, f"undo refused: {note}")
         raise _refused(sink, ref, f"set-aside copy gone: {group_label(ref)} cannot be undone; {note}")
+    if not to_restore and not restored and any(member.file_id in deleted_for_good for member in row.members):
+        catalog.finish_consolidation(row.id)
+        print(f"{group_label(ref)}: every copy set aside was deleted for good; nothing to put back", file=stream)
+        return RunStatus.OK
     if not to_restore and not restored:
         catalog.note_consolidation(row.id, "undo refused: nothing was set aside")
         raise _refused(sink, ref, f"set-aside copy gone: {group_label(ref)} cannot be undone; nothing to restore")
@@ -779,6 +847,7 @@ def consolidate_selection(
     file_ids: tuple[int, ...],
     *,
     via: str = VIA_BATCH,
+    exact: bool = False,
     catalog: Catalog,
     sink: AuditSink,
     stream: TextIO,
@@ -790,6 +859,12 @@ def consolidate_selection(
     consolidated with its suggested keeper, with every move finished, is
     `already_applied`; a refusal names the reason; an exception is
     `failed` with its words, and the next group is tried.
+
+    With `exact`, each selected file names its set of exact copies (the
+    same bytes) and nothing wider, and is itself the copy kept: the
+    Duplicates view's one approval for every exact copy must never reach
+    into a look-alike group, least of all one the owner said is not the
+    same photo.
     """
     outcomes: list[SelectionOutcome] = []
     by_group: dict[GroupRef, list[int]] = {}
@@ -798,7 +873,7 @@ def consolidate_selection(
         if copy is None:
             outcomes.append(SelectionOutcome(GroupRef(GROUP_DUPLICATE, ""), (file_id,), "refused", f"no file with id {file_id} in the catalog"))
             continue
-        ref = group_for_file(catalog, copy)
+        ref = GroupRef(GROUP_DUPLICATE, copy.sha256) if exact else group_for_file(catalog, copy)
         if ref is None:
             outcomes.append(SelectionOutcome(GroupRef(GROUP_DUPLICATE, ""), (file_id,), "refused", "not in a duplicate or variant group"))
             continue
@@ -808,15 +883,21 @@ def consolidate_selection(
         if group is None:
             outcomes.append(SelectionOutcome(ref, tuple(ids), "refused", f"there is no {group_label(ref)} in the catalog"))
             continue
-        if group.suggested_keeper is None:
+        keeper = ids[0] if exact else group.suggested_keeper
+        if keeper is None:
             outcomes.append(SelectionOutcome(ref, tuple(ids), "refused", f"{group_label(ref)} has no library copy to keep"))
             continue
         active = group.consolidation
-        if active is not None and active.keeper_file_id == group.suggested_keeper and is_settled(catalog, active):
+        if (
+            active is not None
+            and active.keeper_file_id == keeper
+            and is_settled(catalog, active)
+            and not _more_to_move(catalog, group, keeper)
+        ):
             outcomes.append(SelectionOutcome(ref, tuple(ids), "already_applied", f"already consolidated keeping file {active.keeper_file_id} (consolidation {active.id})"))
             continue
         try:
-            status = consolidate_group(config, group=ref, keep=group.suggested_keeper, via=via, catalog=catalog, sink=sink, stream=stream)
+            status = consolidate_group(config, group=ref, keep=keeper, via=via, catalog=catalog, sink=sink, stream=stream)
         except ConsolidateError as exc:
             outcomes.append(SelectionOutcome(ref, tuple(ids), "refused", str(exc)))
             continue
@@ -826,7 +907,7 @@ def consolidate_selection(
         if status is RunStatus.INCOMPLETE:
             outcomes.append(SelectionOutcome(ref, tuple(ids), "failed", f"{group_label(ref)}: a move did not finish; rerun to retry"))
         else:
-            outcomes.append(SelectionOutcome(ref, tuple(ids), "applied", f"{group_label(ref)}: kept file {group.suggested_keeper}"))
+            outcomes.append(SelectionOutcome(ref, tuple(ids), "applied", f"{group_label(ref)}: kept file {keeper}"))
     return outcomes
 
 

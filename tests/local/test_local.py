@@ -1129,3 +1129,124 @@ def test_stop_during_copy_finishes_asset_and_preserves_unseen_inventory(config, 
     resumed = run_import_local(config, source_name="exports", sink=sink, catalog=catalog, stream=io.StringIO())
     assert resumed.status is RunStatus.OK
     assert len(catalog.copies_for_account("exports")) == 2
+
+
+def test_a_removed_photo_is_not_brought_back_by_the_copy_another_source_still_holds(config, catalog, tmp_path: Path) -> None:
+    # The acceptance test for "Remove means removed" across sources. The same
+    # bytes are in an iCloud account (placed) and a folder (staged, marked a
+    # duplicate). The owner removes the photo. The folder's copy is not
+    # filed in its place by the next pass, before or after the photo is
+    # deleted for good, and it is filed again by nothing but Put back.
+    import io
+
+    from photoflow.browser import build_browser
+    from photoflow.place import DUPLICATE_OF_REMOVED
+    from photoflow.remove import delete_forever, remove_files, restore_files
+    from test_place import RecordingSink
+
+    shared = high_heic("shared-identifier")
+    later = high_heic("arrives-later")
+    stage_icloud(config, catalog, {"CLOUD": shared, "LATER": later})
+    build_tree(tmp_path / "source", {"phone/IMG_0001.HEIC": shared})
+    import_local(config, catalog)
+    for name in ("primary", "exports"):
+        dates(config, catalog, name)
+    place(config, catalog, "primary")
+    report, _ = place(config, catalog, "exports")
+    assert report.duplicates == 1
+    cloud = next(c for c in catalog.copies_for_account("primary") if c.asset_id == "CLOUD")
+    other = next(c for c in catalog.copies_for_account("primary") if c.asset_id == "LATER")
+    [folder_copy] = catalog.copies_for_account("exports")
+
+    def remove(ids):
+        return remove_files(config, ids, catalog=catalog, sink=RecordingSink(), stream=io.StringIO())
+
+    assert remove([cloud.id, other.id]).removed == [cloud.id, other.id]
+    assert [p.name for p in library_files(config) if "set-aside" not in p.parts] == []
+
+    # The next pass: the folder's copy stays staged, its mark stands, the library stays empty.
+    report, _ = place(config, catalog, "exports")
+    assert (report.placed, report.released, report.duplicates) == (0, 0, 0)
+    assert not catalog.is_placed(catalog.copy_by_id(folder_copy.id)) and Path(folder_copy.path).is_file()
+    assert [p for p in library_files(config) if "set-aside" not in p.parts] == []
+    assert folder_copy.id not in {item.file_id for item in build_browser(config, catalog).items}, "not shown as a photo of its own"
+
+    # A copy of removed bytes that arrives afterwards from the folder is held back the same way, and says why.
+    build_tree(tmp_path / "source", {"phone/IMG_0002.HEIC": later})
+    import_local(config, catalog)
+    dates(config, catalog, "exports")
+    report, sink = place(config, catalog, "exports")
+    assert (report.placed, report.duplicates) == (0, 1)
+    [line] = [e for e in sink.of("place.item") if e["outcome"] == "duplicate"]
+    assert line["reason"] == DUPLICATE_OF_REMOVED and "you removed this picture" in line["message"]
+    arrived = next(c for c in catalog.copies_for_account("exports") if c.id != folder_copy.id)
+    assert arrived.id not in {item.file_id for item in build_browser(config, catalog).items}
+
+    # Deleted for good: still not brought back.
+    deleted = delete_forever(config, file_ids=[other.id], catalog=catalog, sink=RecordingSink(), stream=io.StringIO())
+    assert deleted.deleted == [other.id]
+    report, _ = place(config, catalog, "exports")
+    assert report.placed == 0 and not catalog.is_placed(catalog.copy_by_id(arrived.id))
+    assert arrived.id not in {item.file_id for item in build_browser(config, catalog).items}
+
+    # Put back returns the photo; the folder's copy is its duplicate again, as before the removal.
+    restored = restore_files(config, file_ids=[cloud.id], catalog=catalog, sink=RecordingSink(), stream=io.StringIO())
+    assert restored.restored == [cloud.id]
+    report, _ = place(config, catalog, "exports")
+    assert report.placed == 0 and report.released == 0
+    assert [p for p in library_files(config) if "set-aside" not in p.parts] == [Path(cloud.path)]
+
+
+def test_a_copy_waiting_outside_the_library_is_no_duplicate_to_decide_and_does_not_hold_the_real_ones_up(
+    config, catalog, tmp_path: Path
+) -> None:
+    # The same photo in iCloud (placed) and in a folder (kept in staging,
+    # marked): one file in the library, so nothing for the owner to do. A
+    # second copy in the library itself is the duplicate, and removing it
+    # goes ahead with the folder's copy left exactly where it is.
+    import io
+    import os
+    import shutil
+    import time
+
+    from photoflow.browser import build_browser, flatten_cells
+    from photoflow.consolidate import consolidate_group
+    from photoflow.duplicates import build_duplicates
+    from photoflow.library_scan import run_library_scan
+    from test_place import RecordingSink as PlaceSink
+
+    shared = high_heic("shared-identifier")
+    stage_icloud(config, catalog, {"CLOUD": shared})
+    build_tree(tmp_path / "source", {"phone/IMG_0001.HEIC": shared})
+    import_local(config, catalog)
+    for name in ("primary", "exports"):
+        dates(config, catalog, name)
+    place(config, catalog, "primary")
+    report, _ = place(config, catalog, "exports")
+    assert report.duplicates == 1
+    [cloud] = catalog.copies_for_account("primary")
+    [waiting] = catalog.copies_for_account("exports")
+
+    index = build_browser(config, catalog)
+    assert index.queue_counts["duplicates"] == 0
+    view = build_duplicates(flatten_cells(index.items))
+    assert view.exact == () and view.lookalike == ()
+
+    by_hand = Path(cloud.path).with_name("copied by hand.heic")
+    shutil.copyfile(cloud.path, by_hand)
+    old = time.time() - 7200
+    os.utime(by_hand, (old, old))
+    run_library_scan(config, sink=PlaceSink(), catalog=catalog, stream=io.StringIO(), keep_quiet_run=False)
+
+    index = build_browser(config, catalog)
+    assert index.queue_counts["duplicates"] == 1
+    [group] = build_duplicates(flatten_cells(index.items)).exact
+    assert waiting.id not in [m.file_id for m in group.members] and len(group.members) == 2
+    assert not group.blocked and group.keeper_id == cloud.id and group.extra == 1
+
+    staged_before = Path(waiting.path).read_bytes()
+    status = consolidate_group(config, group=group.ref, keep=cloud.id, catalog=catalog, sink=PlaceSink(), stream=io.StringIO())
+    assert status is RunStatus.OK and not by_hand.exists() and Path(cloud.path).is_file()
+    after = catalog.copy_by_id(waiting.id)
+    assert after.path == waiting.path and Path(after.path).read_bytes() == staged_before, "the waiting copy was not touched"
+    assert build_browser(config, catalog).queue_counts["duplicates"] == 0

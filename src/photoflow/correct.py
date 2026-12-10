@@ -454,6 +454,7 @@ def _move_members(
                 account, library_root=config.library_root, zone=zone, catalog=catalog, sink=sink,
                 report=report, only=frozenset(ids), name_format=getattr(config, "name_format", DEFAULT_NAME_FORMAT),
                 still_open={row.file_id for row in catalog.open_placements(account)},
+                videos_root=getattr(config, "videos_root", None),
             )
         )
     return moved
@@ -465,6 +466,7 @@ def _recover(account: str, *, config, zone, catalog: Catalog, sink: AuditSink, r
         account, library_root=config.library_root, zone=zone, catalog=catalog, sink=sink, report=report,
         still_open={row.file_id for row in catalog.open_placements(account)},
         name_format=getattr(config, "name_format", DEFAULT_NAME_FORMAT),
+        videos_root=getattr(config, "videos_root", None),
     )
 
 

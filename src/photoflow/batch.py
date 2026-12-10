@@ -209,6 +209,10 @@ class BatchError(Exception):
     """A request the batch cannot run at all: no files, a bad action, a bad value or filter. Exit 1, nothing changed."""
 
 
+#: `value` on a `consolidate` request: each file names its exact copies only and is the copy kept.
+CONSOLIDATE_EXACT = "exact"
+
+
 @dataclass(frozen=True)
 class BatchRequest:
     """One answer over many files. `value` is the candidate source, the date, the kind, or for `undo` the
@@ -360,9 +364,12 @@ def validate_request(action: str, value: str | None, file_ids: Iterable[int]) ->
     elif action == ACTION_UNDO:
         value = _correction_ids_text(value)
     elif action == ACTION_CONSOLIDATE:
-        if value:
-            raise BatchError("consolidate takes no value; it keeps the suggested keeper of each group")
-        value = None
+        if value and value != CONSOLIDATE_EXACT:
+            raise BatchError(
+                f"consolidate takes no value (it keeps the suggested keeper of each group) or {CONSOLIDATE_EXACT!r} "
+                "(each file names its exact copies only and is the copy kept)"
+            )
+        value = value or None
     elif action in (ACTION_ALBUM_ADD, ACTION_ALBUM_REMOVE):
         word = " ".join((value or "").split())
         if not word:
@@ -701,7 +708,9 @@ def _run_consolidate(config, request: BatchRequest, *, catalog: Catalog, sink: A
     """
     report = BatchReport(request=request)
     quiet = io.StringIO()
-    outcomes = consolidate_selection(config, request.file_ids, via=VIA_BATCH, catalog=catalog, sink=sink, stream=quiet)
+    outcomes = consolidate_selection(
+        config, request.file_ids, via=VIA_BATCH, exact=request.value == CONSOLIDATE_EXACT, catalog=catalog, sink=sink, stream=quiet
+    )
     by_file: dict[int, BatchItem] = {}
     for outcome in outcomes:
         for file_id in outcome.file_ids:
