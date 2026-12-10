@@ -472,6 +472,14 @@ class Config:
     #: `[library] name_format` (`photoflow.naming`): the template for the
     #: name of a file placed from now on. The default is `{stem}-{id}`.
     name_format: str = DEFAULT_NAME_FORMAT
+    #: `[paths] videos_root` (`photoflow.videos`): where video files are filed,
+    #: `<videos_root>/<YYYY>/<MM>/<name>`. None (the default) files them with
+    #: the photos under `library_root`.
+    videos_root: Path | None = None
+    #: `[library] live_clips_with_photo`: a Live Photo's video half stays
+    #: beside its still (the default) when a videos folder is set. False
+    #: sends the half to the videos folder like any other video.
+    live_clips_with_photo: bool = True
     #: `[logging] level`: `normal` leaves out the per-item audit lines that
     #: only say nothing happened, `detailed` writes every line.
     audit_log_level: str = DEFAULT_LOG_LEVEL
@@ -586,6 +594,10 @@ def load_config(path: Path) -> Config:
     audit_log_dir = _as_path(_require_str(paths, "audit_log_dir", "paths"))
     thumbnails_root = _thumbnails_root(paths, staging_root, library_root, catalog_path)
     export_root = _export_root(paths, staging_root, library_root)
+    videos_root = _videos_root(
+        paths, staging_root=staging_root, library_root=library_root, catalog_path=catalog_path,
+        thumbnails_root=thumbnails_root, export_root=export_root,
+    )
     local_sources = _local_sources(
         raw,
         seen,
@@ -593,6 +605,7 @@ def load_config(path: Path) -> Config:
         library_root=library_root,
         catalog_path=catalog_path,
         audit_log_dir=audit_log_dir,
+        videos_root=videos_root,
     )
     return Config(
         accounts=tuple(accounts),
@@ -620,6 +633,8 @@ def load_config(path: Path) -> Config:
         check_for_updates=_check_for_updates(raw),
         download_workers=_download_workers(raw),
         name_format=_name_format(raw),
+        videos_root=videos_root,
+        live_clips_with_photo=_live_clips_with_photo(raw),
         **_logging_config(raw),
     )
 
@@ -635,6 +650,52 @@ def _name_format(raw: Mapping[str, Any]) -> str:
         return validate_name_format(value)
     except NameFormatError as exc:
         raise ConfigError(f"config [library] name_format: {exc}") from exc
+
+
+def _live_clips_with_photo(raw: Mapping[str, Any]) -> bool:
+    """`[library] live_clips_with_photo`: true (the default) keeps a Live Photo's video half beside its still."""
+    table = raw.get("library", {})
+    if not isinstance(table, Mapping):
+        raise ConfigError("config [library] must be a table")
+    value = table.get("live_clips_with_photo", True)
+    if not isinstance(value, bool):
+        raise ConfigError("config [library] live_clips_with_photo must be true or false")
+    return value
+
+
+def _videos_root(
+    paths: Mapping[str, Any],
+    *,
+    staging_root: Path,
+    library_root: Path,
+    catalog_path: Path,
+    thumbnails_root: Path | None,
+    export_root: Path | None,
+) -> Path | None:
+    """`[paths] videos_root`, or None: videos are filed with the photos.
+
+    The videos folder is a second library tree, so it keeps the library's
+    distance from everything else: it may not be the library, staging, the
+    thumbnail cache or the export folder, nor inside or around any of them.
+    Inside the library the folder scan would read every video as a file the
+    owner copied in; around it, the photos would sit inside the videos tree.
+    """
+    raw = paths.get("videos_root")
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw.strip():
+        raise ConfigError("[paths] videos_root must be a non-empty path when given")
+    root = _as_path(raw.strip())
+    others: list[tuple[Path, str]] = [(library_root, "library_root"), (staging_root, "staging_root")]
+    others.append((thumbnails_root if thumbnails_root is not None else catalog_path.parent / THUMBNAILS_DIR, "the thumbnails folder"))
+    others.append((export_root if export_root is not None else staging_root.parent / DEFAULT_EXPORT_DIR, "the export folder"))
+    for other, label in others:
+        if _nested(root, other):
+            raise ConfigError(
+                f"[paths] videos_root ({root.as_posix()}) and {label} ({other.as_posix()}) "
+                "must be separate folders, neither inside the other"
+            )
+    return root
 
 
 def _download_workers(raw: Mapping[str, Any]) -> int:
@@ -725,6 +786,7 @@ def _local_sources(
     library_root: Path,
     catalog_path: Path,
     audit_log_dir: Path,
+    videos_root: Path | None = None,
 ) -> tuple[LocalSourceRef, ...]:
     """The optional `[[local_sources]]` tables. Absent means none.
 
@@ -759,7 +821,10 @@ def _local_sources(
             )
         taken[name.casefold()] = name
         folder = _as_path(_require_str(entry, "path", f"local_sources.{name}"))
-        for other, label in ((staging_root, "staging_root"), (library_root, "library_root")):
+        separate = [(staging_root, "staging_root"), (library_root, "library_root")]
+        if videos_root is not None:
+            separate.append((videos_root, "videos_root"))
+        for other, label in separate:
             if _nested(folder, other):
                 raise ConfigError(
                     f"[[local_sources]] {name!r} path ({folder.as_posix()}) and [paths] {label} "
@@ -2272,6 +2337,175 @@ def run_consolidate_command(
     return RunStatus.OK
 
 
+def _ids_for(config: Config, index: Catalog, file_ids, filter_text: str | None, stream: TextIO) -> tuple[int, ...]:
+    """The files a command names with `--ids` or `--filter` (exactly one), in the Browser's order for a filter."""
+    if (file_ids is None) == (filter_text is None):
+        raise ConfigError("give exactly one of --ids and --filter")
+    if filter_text is None:
+        return tuple(file_ids)
+    try:
+        ids = file_ids_for_filter(config, index, parse_filter(filter_text))
+    except BatchError as exc:
+        raise ConfigError(str(exc)) from exc
+    if not ids:
+        raise ConfigError(f"no file matches the filter {filter_text!r}; nothing to do")
+    print(f"filter {filter_text}: {len(ids)} file{'s' if len(ids) != 1 else ''}", file=stream)
+    return ids
+
+
+def run_remove_command(
+    config: Config,
+    *,
+    file_ids,
+    filter_text: str | None,
+    label: str,
+    sink: AuditSink,
+    index: HashIndex,
+    stream: TextIO,
+) -> RunStatus:
+    """`photoflow remove --ids ID... | --filter KEY=VALUE,...`: move the named library files into Removed.
+
+    A journaled, undoable move (`photoflow.remove.remove_files`); nothing
+    is deleted. A file not in the library is refused on its own line and
+    the exit code says so; the rest are removed.
+    """
+    from photoflow.remove import VIA_CLI as REMOVE_VIA_CLI
+    from photoflow.remove import remove_files
+
+    if not isinstance(index, Catalog):
+        raise ConfigError("remove needs the SQLite catalog; the configured index is not one")
+    ids = _ids_for(config, index, file_ids, filter_text, stream)
+    report = remove_files(
+        config, ids, label=label or (f"filter {filter_text}" if filter_text else ""), via=REMOVE_VIA_CLI,
+        catalog=index, sink=sink, stream=stream,
+    )
+    if report.status is RunStatus.OK and report.refused:
+        return RunStatus.INCOMPLETE
+    return report.status
+
+
+def run_removed_command(
+    config: Config,
+    *,
+    action: str | None,
+    file_ids,
+    group: str | None,
+    everything: bool,
+    yes: bool,
+    sink: AuditSink,
+    index: HashIndex,
+    stream: TextIO,
+) -> RunStatus:
+    """`photoflow removed`, `removed restore` and `removed delete`: what is in Removed, put back, delete for good.
+
+    With no action, lists every removal with its files. `restore` and
+    `delete` take `--ids`, `--removal r<n>|c<n>` or `--all` (exactly one).
+    `delete` prints what would go, and where else those bytes exist, and
+    deletes only with `--yes`: it is the one command here that cannot be
+    taken back, and a scheduled task never runs it.
+    """
+    from photoflow import remove
+
+    if not isinstance(index, Catalog):
+        raise ConfigError("removed needs the SQLite catalog; the configured index is not one")
+    if action is None:
+        view = remove.removed_view(config, index)
+        if not view.groups:
+            print(f"nothing is in Removed ({view.folder})", file=stream)
+            return RunStatus.OK
+        print(f"Removed: {view.files} file(s), {view.bytes} bytes, in {view.folder}", file=stream)
+        for entry in view.groups:
+            print(f"  {entry.ref}: {entry.label}; {len(entry.file_ids)} file(s), {entry.bytes} bytes; by {entry.who} {entry.when}", file=stream)
+            for file_id in entry.file_ids:
+                copy = index.copy_by_id(file_id)
+                print(f"    file {file_id}: {copy.path if copy is not None else '(no row)'}", file=stream)
+        return RunStatus.OK
+    chosen = sum(1 for given in (file_ids is not None, group is not None, everything) if given)
+    if chosen != 1:
+        raise ConfigError(f"removed {action} takes exactly one of --ids, --removal and --all")
+    try:
+        if action == "restore":
+            report = remove.restore_files(
+                config, file_ids=file_ids, group=group, everything=everything, catalog=index, sink=sink, stream=stream
+            )
+            return RunStatus.INCOMPLETE if report.status is RunStatus.OK and report.refused else report.status
+        if action == "delete":
+            if not yes:
+                ids = remove._resolve(index, file_ids=file_ids, group=group, everything=everything)
+                coverage = remove.coverage_of(config, index, ids)
+                print(
+                    f"would delete {len(ids)} file(s) for good: {len(coverage.in_icloud)} still in iCloud, "
+                    f"{len(coverage.elsewhere)} with another copy, {len(coverage.only_copy)} that exist nowhere else "
+                    "PhotoFlow knows of",
+                    file=stream,
+                )
+                for file_id in coverage.only_copy:
+                    copy = index.copy_by_id(file_id)
+                    print(f"  only copy: file {file_id}: {copy.path if copy is not None else ''}", file=stream)
+                print("nothing was deleted; run it again with --yes to delete", file=stream)
+                return RunStatus.OK
+            deleted = remove.delete_forever(
+                config, file_ids=file_ids, group=group, everything=everything, catalog=index, sink=sink, stream=stream
+            )
+            return RunStatus.INCOMPLETE if deleted.status is RunStatus.OK and deleted.refused else deleted.status
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+    raise ConfigError(f"unknown removed action {action!r}")
+
+
+def run_videos_command(
+    config: Config,
+    *,
+    action: str | None,
+    file_ids,
+    previous_root: Path | None,
+    sink: AuditSink,
+    index: HashIndex,
+    stream: TextIO,
+) -> RunStatus:
+    """`photoflow videos`, `videos move` and `videos put-back`: the videos folder and what belongs in it.
+
+    With no action, prints the videos folder and what a move would do,
+    changing nothing. `move` moves every filed video that is not in the
+    tree the settings ask for (journaled, one at a time, each verified
+    before the original is taken away); `--from DIR` names the videos
+    folder the settings held before a change. `put-back --ids` returns
+    videos to the path their last such move took them from.
+    """
+    from photoflow import videos
+
+    if not isinstance(index, Catalog):
+        raise ConfigError("videos needs the SQLite catalog; the configured index is not one")
+    if previous_root is not None:
+        for name, other in (("library_root", config.library_root), ("staging_root", config.staging_root)):
+            if _within(Path(other), previous_root) or _within(previous_root, Path(other)):
+                raise ConfigError(f"--from {previous_root} overlaps {name} ({other}); name the videos folder the settings held before")
+    if action == "move":
+        return videos.move_videos(config, catalog=index, sink=sink, stream=stream, previous_root=previous_root).status
+    if action == "put-back":
+        if not file_ids:
+            raise ConfigError("videos put-back needs --ids ID...")
+        return videos.put_back(config, tuple(file_ids), catalog=index, sink=sink, stream=stream).status
+    plan = videos.plan_moves(config, index, previous_root=previous_root)
+    root = plan.videos_root
+    print(f"videos folder: {root.as_posix() if root is not None else 'none (videos are filed with the photos)'}", file=stream)
+    if root is not None:
+        print(f"  Live Photo clips: {'kept with their photo' if config.live_clips_with_photo else 'filed with the videos'}", file=stream)
+    print(
+        f"  in place {plan.in_place}, Live Photo clips with their photo {plan.clips_staying}, "
+        f"to move to the videos folder {plan.to_videos}, to move to the photos folder {plan.to_photos} "
+        f"({plan.bytes} bytes; free there {plan.free if plan.free is not None else 'unknown'})",
+        file=stream,
+    )
+    if plan.moves and not plan.available:
+        print("  the folder they would move to cannot be reached", file=stream)
+    elif plan.moves and not plan.fits:
+        print("  there is not enough room for them", file=stream)
+    elif plan.moves:
+        print("  'photoflow videos move' moves them", file=stream)
+    return RunStatus.OK
+
+
 def run_albums_command(
     config: Config,
     *,
@@ -3448,6 +3682,49 @@ def build_parser() -> argparse.ArgumentParser:
     )
     consolidate_undo.add_argument("group_id", help="the group id (v<n> or d<hex>), or c<n> for a consolidation id")
 
+    remove_parser = subparsers.add_parser(
+        "remove",
+        help=(
+            "take files out of the library into Removed: a journaled move, nothing deleted, and "
+            "'removed restore' puts them back. --ids ID... or --filter KEY=VALUE,... (kind=screenshot,year=2025)"
+        ),
+    )
+    remove_parser.add_argument("--ids", type=int, nargs="+", default=None, metavar="ID", help="the file ids to remove")
+    remove_parser.add_argument("--filter", default=None, metavar="KEY=VALUE,...", help="instead of --ids, every file the Browser shows under these filters")
+    remove_parser.add_argument("--label", default="", help="your words for this removal, shown in the Removed list")
+
+    removed_parser = subparsers.add_parser(
+        "removed",
+        help=(
+            "what is in Removed. With nothing, lists it by removal; 'removed restore' puts files back where they "
+            "were; 'removed delete --yes' deletes them for good (the Recycle Bin on Windows)"
+        ),
+    )
+    removed_actions = removed_parser.add_subparsers(dest="removed_action")
+    for name, words in (
+        ("restore", "put removed files back at the path they left, through the journal"),
+        ("delete", "delete removed files for good; prints what would go unless --yes is given"),
+    ):
+        sub = removed_actions.add_parser(name, help=words)
+        sub.add_argument("--ids", type=int, nargs="+", default=None, metavar="ID", help="file ids in Removed")
+        sub.add_argument("--removal", default=None, metavar="REF", help="one removal (r<n>) or one duplicate consolidation (c<n>), as the listing names it")
+        sub.add_argument("--all", action="store_true", help="everything in Removed")
+        if name == "delete":
+            sub.add_argument("--yes", action="store_true", help="really delete; without it nothing is deleted")
+
+    videos_parser = subparsers.add_parser(
+        "videos",
+        help=(
+            "the videos folder ([paths] videos_root). With nothing, says what a move would do; 'videos move' moves "
+            "every filed video to the tree the settings ask for; 'videos put-back --ids' returns some"
+        ),
+    )
+    videos_actions = videos_parser.add_subparsers(dest="videos_action")
+    videos_move = videos_actions.add_parser("move", help="move the filed videos that are not in the tree the settings ask for")
+    videos_move.add_argument("--from", dest="previous_root", type=Path, default=None, metavar="DIR", help="the videos folder the settings named before a change")
+    videos_back = videos_actions.add_parser("put-back", help="return videos to the path their last move between the trees took them from")
+    videos_back.add_argument("--ids", type=int, nargs="+", default=None, metavar="ID", help="the video file ids")
+
     albums = subparsers.add_parser(
         "albums",
         help=(
@@ -4312,6 +4589,45 @@ def _main(argv: list[str] | None, stream: OutputCopy) -> int:
                     config, action=None, group=None, keep=None, sink=sink, index=index, stream=stream
                 )
             set_failure_site(FailureSite.CONSOLIDATE_EXIT_CODE)
+            return int(exit_code_for(status))
+
+        if args.command == "remove":
+            set_failure_site(FailureSite.REMOVE_RUN)
+            status = run_remove_command(
+                config, file_ids=args.ids, filter_text=args.filter, label=args.label, sink=sink, index=index, stream=stream
+            )
+            set_failure_site(FailureSite.REMOVE_EXIT_CODE)
+            return int(exit_code_for(status))
+
+        if args.command == "removed":
+            set_failure_site(FailureSite.REMOVE_RUN)
+            removed_action = getattr(args, "removed_action", None)
+            status = run_removed_command(
+                config,
+                action=removed_action,
+                file_ids=getattr(args, "ids", None),
+                group=getattr(args, "removal", None),
+                everything=bool(getattr(args, "all", False)),
+                yes=bool(getattr(args, "yes", False)),
+                sink=sink,
+                index=index,
+                stream=stream,
+            )
+            set_failure_site(FailureSite.REMOVE_EXIT_CODE)
+            return int(exit_code_for(status))
+
+        if args.command == "videos":
+            set_failure_site(FailureSite.VIDEOS_RUN)
+            status = run_videos_command(
+                config,
+                action=getattr(args, "videos_action", None),
+                file_ids=getattr(args, "ids", None),
+                previous_root=getattr(args, "previous_root", None),
+                sink=sink,
+                index=index,
+                stream=stream,
+            )
+            set_failure_site(FailureSite.VIDEOS_EXIT_CODE)
             return int(exit_code_for(status))
 
         if args.command == "diagnose":

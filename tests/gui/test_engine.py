@@ -1003,7 +1003,10 @@ def _library_pass_job(kind: str) -> Job:
 
 #: A wrong-folder click works through `photoflow.mismatch.move_mismatched`, whose stop between photos is
 #: tested there (`tests/library/test_mismatch.py`); this fixture fakes the passes it can block.
-@pytest.mark.parametrize("kind", sorted(JobKind.PASSES - {JobKind.MISMATCH_ACTION}))
+#: A removal and a videos move stop between files the same way, tested where they are (`tests/place`).
+@pytest.mark.parametrize(
+    "kind", sorted(JobKind.PASSES - {JobKind.MISMATCH_ACTION, JobKind.REMOVED_ACTION, JobKind.VIDEOS_ACTION})
+)
 def test_closing_reaches_a_running_library_pass_so_the_close_returns_within_a_file(tmp_path, kind) -> None:
     """Thumbnails, the index, a verify, a faces scan and suggestions never looked at Stop; closing ended none of them."""
     job = _library_pass_job(kind)

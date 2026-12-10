@@ -758,12 +758,41 @@ class Home(QWidget):
             self.review_requested.emit("wrongfolder")
         elif kind == home_status.SEE_LEFT:
             self.review_requested.emit("wrongfolder-left")
+        elif kind == home_status.VIDEOS_FOUND:
+            self.show_found_videos()
         elif kind in (home_status.CHOOSE_FOLDER, home_status.SETTINGS):
             self.navigate.emit("config")
         elif kind == home_status.TURN_ON:
             self.turn_on_nightly()
         elif kind == home_status.REFRESH:
             self.request_refresh()
+
+    def show_found_videos(self):
+        """Home's row about videos the folder scan moved: ask the worker which, then show them (`_on_found_videos`)."""
+        from photoflow.gui.library_model import VideosRequest
+
+        root = getattr(self.config, "videos_root", None)
+        self._found_videos_asked = True
+        self.controller.submit(Job(JobKind.VIDEOS_STATE, EVERY_SOURCE, videos=VideosRequest(
+            root=str(root) if root is not None else None,
+            clips_with_photo=bool(getattr(self.config, "live_clips_with_photo", True)),
+        )))
+
+    def _on_found_videos(self, result):
+        from photoflow.gui.library_model import PUT_BACK, SEEN, VideosRequest
+        from photoflow.gui.tabs import removed as removed_ui
+
+        found = tuple(getattr(result.payload, "found", ()) or ())
+        if not found:
+            return
+        dialog = removed_ui.FoundVideosDialog(found, str(getattr(self.config, "videos_root", "") or ""), parent=self)
+        removed_ui.ask(dialog)
+        ids = tuple(file_id for file_id, _name in found)
+        # Either answer is the owner having seen the notice; closing the window by its corner is not.
+        if dialog.put_back:
+            self.controller.submit(Job(JobKind.VIDEOS_ACTION, EVERY_SOURCE, videos=VideosRequest(action=PUT_BACK, ids=ids)))
+        elif dialog.result() == dialog.DialogCode.Accepted:
+            self.controller.submit(Job(JobKind.VIDEOS_ACTION, EVERY_SOURCE, videos=VideosRequest(action=SEEN, ids=ids)))
 
     def press_status(self):
         if self.view is not None and self.view.message.button is not None:
@@ -959,6 +988,9 @@ class Home(QWidget):
             self.refresh_view()
         if job.kind == JobKind.THUMBNAILS:
             self.on_thumbnails(getattr(result.payload, "file_ids", ()))
+        if job.kind == JobKind.VIDEOS_STATE and getattr(self, "_found_videos_asked", False):
+            self._found_videos_asked = False
+            self._on_found_videos(result)
         if job.kind == JobKind.DASHBOARD:
             self.pending = False
             if result.ok and result.payload is not None:

@@ -2952,10 +2952,10 @@ def test_the_pane_offers_keep_this_file_on_a_grouped_file_and_undo_once_consolid
         assert "Consolidate: duplicate group deeeeeeeeeeee, suggested keeper this file; keep this file and set the other 1 aside" in pane.text()
         pane.consolidate_button.click()
         assert submitted[-1] == Job(JobKind.CONSOLIDATE, "personal", file_id=5, value="deeeeeeeeeeee")
-        assert pane.status.text().startswith("Setting the other copies aside")
+        assert pane.status.text().startswith("Removing the other copies")
         window.controller.job_finished.emit(_finished(submitted[-1]))
         qapp.processEvents()
-        assert pane.status.text().startswith("The other copies are set aside")
+        assert pane.status.text().startswith("The other copies are in Removed")
         assert submitted[-1] == Job(JobKind.BROWSER, "*"), "a consolidation re-reads the grid"
 
         # A copy still in staging: the button is disabled and the reason shown; a click refuses before queuing.
@@ -2966,7 +2966,7 @@ def test_the_pane_offers_keep_this_file_on_a_grouped_file_and_undo_once_consolid
         count = len(submitted)
         pane.consolidate_button.setEnabled(True)
         pane.consolidate_button.click()
-        assert len(submitted) == count and "cannot be set aside" in pane.status.text()
+        assert len(submitted) == count and "cannot be removed" in pane.status.text()
 
         # Consolidated: the block names the keeper and the set-aside copies, and Undo is live.
         facts = ConsolidationFacts(
@@ -3028,8 +3028,8 @@ def test_the_bar_consolidates_the_grouped_files_the_grid_marks_set_aside_cells_a
         tab.show_inspector(False)
         tab.render(index, start_pass=False)
         qapp.processEvents()
-        assert STATE_LABELS[STATE_SET_ASIDE] == "Set aside"
-        assert "Set aside" in [tab.filters.state.itemText(i) for i in range(tab.filters.state.count())]
+        assert STATE_LABELS[STATE_SET_ASIDE] == "Removed"
+        assert "Removed" in [tab.filters.state.itemText(i) for i in range(tab.filters.state.count())]
 
         # The set-aside cell carries the grey S corner mark where R would be; a placed cell does not.
         tab.grid.viewport().repaint()
@@ -3058,13 +3058,13 @@ def test_the_bar_consolidates_the_grouped_files_the_grid_marks_set_aside_cells_a
         dashboard_tab = window.tab_widgets["dashboard"]
         dashboard_tab.render(_dashboard())
         card = dashboard_tab.cards["set_aside"]
-        assert card.button is None and "Nothing set aside" in card.text()
+        assert card.button is None and "Nothing in Removed" in card.text()
         dashboard_tab.render(_dashboard(set_aside=SetAsideCard(3, 4_500_000, "C:/Pictures/library/set-aside", consolidations=2)))
         card = dashboard_tab.cards["set_aside"]
         assert card.button is None
-        assert "3 file(s), 4.5 MB, moved aside by 2 consolidation(s) you approved. Folder: C:/Pictures/library/set-aside." in card.text()
+        assert "3 file(s), 4.5 MB in Removed, 2 duplicate clean-up(s) among them. Folder: C:/Pictures/library/set-aside." in card.text()
         assert "PhotoFlow never empties the folder" in card.text()
-        assert BrowserFilter(state=STATE_SET_ASIDE).chips() == (("state", "Set aside"),)
+        assert BrowserFilter(state=STATE_SET_ASIDE).chips() == (("state", "Removed"),)
     finally:
         window.close()
 

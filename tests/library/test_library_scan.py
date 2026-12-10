@@ -788,7 +788,7 @@ def test_a_v24_catalog_gains_the_library_tables_and_keeps_what_it_held(tmp_path:
     _drop_library_step(path)
 
     with Catalog(path) as catalog:
-        assert catalog.schema_version == SCHEMA_VERSION == 27
+        assert catalog.schema_version == SCHEMA_VERSION == 28
         _both_steps_present(catalog)
         assert catalog.has_hash("a" * 64) and not catalog.has_hash("b" * 64)
         assert catalog.library_mismatches() == [] and catalog.library_removed_ids() == set()
@@ -806,7 +806,7 @@ def test_a_v23_catalog_migrates_through_both_steps_with_one_backup_copy(tmp_path
     _drop_listing_step(path)
 
     with Catalog(path) as catalog:
-        assert catalog.schema_version == SCHEMA_VERSION == 27
+        assert catalog.schema_version == SCHEMA_VERSION == 28
         _both_steps_present(catalog)
         assert catalog.has_hash("a" * 64) and not catalog.has_hash("b" * 64)
         assert catalog.library_mismatches() == [] and catalog.library_removed_ids() == set()

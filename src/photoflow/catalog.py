@@ -65,6 +65,12 @@ __all__ = [
     "PLACEMENT_REASON_RESTORED",
     "PLACEMENT_REASON_SET_ASIDE",
     "CONSOLIDATION_GONE",
+    "REMOVAL_REMOVED",
+    "REMOVAL_RESTORED",
+    "REMOVAL_GONE",
+    "REMOVAL_DELETED",
+    "RemovalRow",
+    "RemovalMemberRow",
     "CONSOLIDATION_RESTORED",
     "CONSOLIDATION_SET_ASIDE",
     "Catalog",
@@ -139,7 +145,7 @@ __all__ = [
     "move_with_verify",
 ]
 
-SCHEMA_VERSION = 27
+SCHEMA_VERSION = 28
 
 #: The reserved source name the library scan files hand-placed photos under
 #: (`files.account`, `local_inventory.source`). Not `library`, which already
@@ -295,6 +301,15 @@ PLACEMENT_REASON_ADOPTED = "adopted"
 CONSOLIDATION_SET_ASIDE = "set_aside"
 CONSOLIDATION_RESTORED = "restored"
 CONSOLIDATION_GONE = "gone"
+#: Schema v28: the states of a `removal_members` row. `removed` is the
+#: owner's standing decision (the file sits in the Removed folder);
+#: `restored` means he put it back; `gone` means the removed copy was not on
+#: disk when a put-back looked; `deleted` means he deleted it for good.
+REMOVAL_REMOVED = "removed"
+REMOVAL_RESTORED = "restored"
+REMOVAL_GONE = "gone"
+REMOVAL_DELETED = "deleted"
+REMOVAL_STATES = frozenset({REMOVAL_REMOVED, REMOVAL_RESTORED, REMOVAL_GONE, REMOVAL_DELETED})
 
 #: The closed vocabulary of `runs.status`. A row is born `incomplete` and is
 #: upgraded to `complete` only by `finish_run` when the run earned it. There
@@ -1325,6 +1340,49 @@ class ConsolidationRow:
 
 
 @dataclass(frozen=True)
+class RemovalMemberRow:
+    """One `removal_members` row (schema v28): one file a removal moved out of the library."""
+
+    id: int
+    removal_id: int
+    file_id: int
+    sha256: str
+    library_path: str
+    removed_path: str
+    state: str
+    moved_at: str | None = None
+    restored_at: str | None = None
+    deleted_at: str | None = None
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class RemovalRow:
+    """One `removals` row with its members (schema v28): the owner's decision to remove some files.
+
+    `label` is the owner's words for what was removed ("1,284 screenshots
+    from 2025"); `who` and `via` say who decided and from where. A removal
+    is `active` while any member still sits in the Removed folder.
+    """
+
+    id: int
+    label: str
+    who: str
+    via: str
+    created_at: str
+    note: str = ""
+    members: tuple[RemovalMemberRow, ...] = ()
+
+    @property
+    def removed_members(self) -> tuple[RemovalMemberRow, ...]:
+        return tuple(member for member in self.members if member.state == REMOVAL_REMOVED)
+
+    @property
+    def active(self) -> bool:
+        return bool(self.removed_members)
+
+
+@dataclass(frozen=True)
 class SetAsideTotals:
     """How many files sit in the set-aside folder by the journal, and their bytes (slice 15)."""
 
@@ -1953,6 +2011,8 @@ class Catalog:
                 self._migrate_v25_to_v26()
             elif version == 26:
                 self._migrate_v26_to_v27()
+            elif version == 27:
+                self._migrate_v27_to_v28()
             version = self._current_version()
 
     def _current_version(self) -> int:
@@ -2006,6 +2066,7 @@ class Catalog:
             self._create_v25_tables()
             self._create_v26_tables()
             self._create_v27_tables()
+            self._create_v28_tables()
             self._set_version(SCHEMA_VERSION)
             self.conn.execute("COMMIT")
         except BaseException:
@@ -2014,6 +2075,89 @@ class Catalog:
 
     def _set_version(self, version: int) -> None:
         self.conn.execute("INSERT INTO schema_version (version) VALUES (?)", (version,))
+
+    def _create_v28_tables(self) -> None:
+        """The v28 DDL (`removals`, `removal_members`, `duplicate_dismissals`), inside the caller's transaction.
+
+        `removals` is one row per removal the owner asked for and
+        `removal_members` one per file it moved into the Removed folder,
+        the shape of `consolidations` without a keeper. Rows are only ever
+        appended or have their state advanced, so what was removed, put
+        back and deleted for good can always be read back.
+        `duplicate_dismissals` is the owner saying a group PhotoFlow
+        proposed is not one picture (or that he is keeping every copy): the
+        group is keyed by the bytes of its members, so the same group is not
+        offered again and a group that gains a member is.
+        """
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS removals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                label TEXT NOT NULL DEFAULT '',
+                who TEXT NOT NULL,
+                via TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS removal_members (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                removal_id INTEGER NOT NULL,
+                file_id INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                library_path TEXT NOT NULL,
+                removed_path TEXT NOT NULL,
+                state TEXT NOT NULL,
+                moved_at TEXT,
+                restored_at TEXT,
+                deleted_at TEXT,
+                note TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
+        self.conn.execute("CREATE INDEX IF NOT EXISTS removal_members_file ON removal_members (file_id, id)")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS removal_members_owner ON removal_members (removal_id)")
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS duplicate_dismissals (
+                signature TEXT PRIMARY KEY,
+                group_kind TEXT NOT NULL,
+                how TEXT NOT NULL,
+                members_json TEXT NOT NULL DEFAULT '[]',
+                who TEXT NOT NULL,
+                decided_at TEXT NOT NULL
+            )
+            """
+        )
+        # A video the folder scan found in the photos folder and moved to
+        # the videos folder: Home mentions it until the owner has seen it.
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS video_notices (
+                file_id INTEGER PRIMARY KEY,
+                noticed_at TEXT NOT NULL,
+                acknowledged_at TEXT
+            )
+            """
+        )
+
+    def _migrate_v27_to_v28(self) -> None:
+        """Add the removal tables and the dismissals table. Nothing else moves.
+
+        One transaction; the backup copy was taken by `_init_schema`.
+        """
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            if self._current_version() < 28:
+                self._create_v28_tables()
+                self._set_version(28)
+            self.conn.execute("COMMIT")
+        except BaseException:
+            self.conn.execute("ROLLBACK")
+            raise
 
     def _create_v27_tables(self) -> None:
         self.conn.execute("CREATE TABLE IF NOT EXISTS event_days (day TEXT PRIMARY KEY, data TEXT NOT NULL)")
@@ -5042,11 +5186,25 @@ class Catalog:
             LEFT JOIN classifications AS c ON c.file_id = files.id
             LEFT JOIN needs_review AS nr ON nr.file_id = files.id AND nr.sha256 = files.sha256
             WHERE NOT EXISTS (SELECT 1 FROM library_removed AS lr WHERE lr.file_id = files.id)
+              -- A copy still waiting outside the library whose bytes the owner
+              -- removed is not shown: the picture was taken out, and the
+              -- placement pass will not file this copy of it either.
+              AND NOT (
+                EXISTS (
+                  SELECT 1 FROM removal_members AS rm
+                  WHERE rm.sha256 = files.sha256 AND rm.file_id <> files.id AND rm.state IN (?, ?, ?)
+                )
+                AND NOT EXISTS (
+                  SELECT 1 FROM placements AS p
+                  WHERE p.file_id = files.id AND p.state = ? AND p.dest_path = files.dest_path
+                )
+              )
             ORDER BY (chosen IS NULL), chosen DESC, files.id DESC
             """,
             (
                 PLACEMENT_DONE, PLACEMENT_DONE, PLACEMENT_REASON_SET_ASIDE,
                 PLACEMENT_DONE, PLACEMENT_REASON_SET_ASIDE, DATE_SOURCE_OWNER, ALBUM_KIND_BOOK_YEAR, ALBUM_KIND_EVENT,
+                REMOVAL_REMOVED, REMOVAL_DELETED, REMOVAL_GONE, PLACEMENT_DONE,
             ),
         ).fetchall()
         return [
@@ -5929,6 +6087,29 @@ class Catalog:
         ).fetchall()
         return [_copy_record(row) for row in rows]
 
+    def placed_copies(self) -> list[CopyRecord]:
+        """Every file in the library by a finished move, of every source, in row order.
+
+        Not the set-aside copies and not the files the owner deleted by hand
+        (`library_removed`). What `photoflow.videos` and `photoflow.remove`
+        choose from.
+        """
+        rows = self.conn.execute(
+            """
+            SELECT files.id, files.account, files.asset_id, files.role, files.dest_path,
+                   files.sha256, files.byte_size
+            FROM files
+            WHERE EXISTS (
+              SELECT 1 FROM placements AS p
+              WHERE p.file_id = files.id AND p.state = ? AND p.dest_path = files.dest_path AND p.reason <> ?
+            )
+            AND NOT EXISTS (SELECT 1 FROM library_removed AS lr WHERE lr.file_id = files.id)
+            ORDER BY files.id
+            """,
+            (PLACEMENT_DONE, PLACEMENT_REASON_SET_ASIDE),
+        ).fetchall()
+        return [_copy_record(row) for row in rows]
+
     def is_adopted(self, copy: CopyRecord) -> bool:
         """Whether the file sits where the library scan found it (or the owner moved it) and PhotoFlow never filed it."""
         if copy.id is None:
@@ -6423,6 +6604,7 @@ class Catalog:
               SELECT 1 FROM placements AS p
               WHERE p.file_id = files.id AND p.state = ? AND p.dest_path = files.dest_path AND p.reason = ?
             )
+            AND NOT EXISTS (SELECT 1 FROM library_removed AS lr WHERE lr.file_id = files.id)
             """,
             params,
         ).fetchone()
@@ -6446,11 +6628,190 @@ class Catalog:
               SELECT 1 FROM placements AS p
               WHERE p.file_id = files.id AND p.state = ? AND p.dest_path = files.dest_path AND p.reason = ?
             )
+            AND NOT EXISTS (SELECT 1 FROM library_removed AS lr WHERE lr.file_id = files.id)
             ORDER BY files.id
             """,
             (PLACEMENT_DONE, PLACEMENT_REASON_SET_ASIDE),
         ).fetchall()
         return [_copy_record(row) for row in rows]
+
+    # ------------------------------------------------------------------
+    # Removals (schema v28)
+    # ------------------------------------------------------------------
+
+    def record_removal(self, *, label: str, who: str, via: str, members: Sequence[tuple[int, str, str, str]]) -> int:
+        """Record the owner's decision to remove some files, in one transaction, before any move.
+
+        `members` are `(file_id, sha256, library_path, removed_path)` per
+        file. Returns the removal id. Nothing on disk changes.
+        """
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            cursor = self.conn.execute(
+                "INSERT INTO removals (label, who, via, created_at) VALUES (?, ?, ?, ?)", (label, who, via, _now())
+            )
+            removal_id = int(cursor.lastrowid)
+            self.conn.executemany(
+                "INSERT INTO removal_members (removal_id, file_id, sha256, library_path, removed_path, state) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    (removal_id, file_id, sha256, library_path, removed_path, REMOVAL_REMOVED)
+                    for file_id, sha256, library_path, removed_path in members
+                ],
+            )
+            self.conn.execute("COMMIT")
+        except BaseException:
+            self.conn.execute("ROLLBACK")
+            raise
+        return removal_id
+
+    def _removal_with_members(self, row: sqlite3.Row) -> RemovalRow:
+        members = self.conn.execute(
+            "SELECT * FROM removal_members WHERE removal_id = ? ORDER BY id", (int(row["id"]),)
+        ).fetchall()
+        return RemovalRow(
+            id=int(row["id"]),
+            label=str(row["label"] or ""),
+            who=str(row["who"]),
+            via=str(row["via"] or ""),
+            created_at=str(row["created_at"]),
+            note=str(row["note"] or ""),
+            members=tuple(_removal_member(member) for member in members),
+        )
+
+    def owner_removal(self, removal_id: int) -> RemovalRow | None:
+        row = self.conn.execute("SELECT * FROM removals WHERE id = ?", (removal_id,)).fetchone()
+        return self._removal_with_members(row) if row else None
+
+    def owner_removals(self, *, active_only: bool = False) -> list[RemovalRow]:
+        """Every removal, oldest first; `active_only` keeps the ones with a file still in the Removed folder."""
+        rows = self.conn.execute("SELECT * FROM removals ORDER BY id").fetchall()
+        out = [self._removal_with_members(row) for row in rows]
+        return [row for row in out if row.active] if active_only else out
+
+    def removal_member_for_file(self, file_id: int) -> RemovalMemberRow | None:
+        """The member row under which a file sits in the Removed folder now, if a removal put it there."""
+        row = self.conn.execute(
+            "SELECT * FROM removal_members WHERE file_id = ? AND state = ? ORDER BY id DESC LIMIT 1",
+            (file_id, REMOVAL_REMOVED),
+        ).fetchone()
+        return _removal_member(row) if row else None
+
+    def owner_removed_copy_of(self, sha256: str, *, exclude_file_id: int | None = None) -> CopyRecord | None:
+        """A row with these bytes that the owner removed and has not put back, or None.
+
+        Removed means in the Removed folder, deleted for good from there, or
+        emptied out of it by hand. The placement pass asks this before it
+        files a second copy of the same bytes from another source: the
+        owner took this picture out, and another copy of it does not bring
+        it back (steering spec 4.4).
+        """
+        row = self.conn.execute(
+            """
+            SELECT files.id, files.account, files.asset_id, files.role, files.dest_path,
+                   files.sha256, files.byte_size
+            FROM removal_members AS rm JOIN files ON files.id = rm.file_id AND files.sha256 = rm.sha256
+            WHERE rm.sha256 = ? AND rm.state IN (?, ?, ?) AND files.id <> ?
+            ORDER BY rm.id LIMIT 1
+            """,
+            (sha256, REMOVAL_REMOVED, REMOVAL_DELETED, REMOVAL_GONE, exclude_file_id if exclude_file_id is not None else -1),
+        ).fetchone()
+        return _copy_record(row) if row else None
+
+    def consolidation_member_for_file(self, file_id: int) -> ConsolidationMemberRow | None:
+        """The member row under which a file sits set aside by a consolidation still in effect, if any."""
+        row = self.conn.execute(
+            """
+            SELECT m.* FROM consolidation_members AS m JOIN consolidations AS c ON c.id = m.consolidation_id
+            WHERE m.file_id = ? AND m.state = ? AND c.undone_at IS NULL ORDER BY m.id DESC LIMIT 1
+            """,
+            (file_id, CONSOLIDATION_SET_ASIDE),
+        ).fetchone()
+        return _consolidation_member(row) if row else None
+
+    def set_removal_member_state(self, member_id: int, state: str, *, note: str | None = None) -> None:
+        """Advance one member row: `removed` once moved, `restored` once back, `gone` or `deleted` when the copy is no more."""
+        if state not in REMOVAL_STATES:
+            raise ValueError(f"removal member state {state!r} is not one the catalog knows")
+        column = {REMOVAL_RESTORED: "restored_at", REMOVAL_DELETED: "deleted_at"}.get(state, "moved_at")
+        if note is None:
+            self.conn.execute(
+                f"UPDATE removal_members SET state = ?, {column} = ? WHERE id = ?", (state, _now(), member_id)
+            )
+        else:
+            self.conn.execute(
+                f"UPDATE removal_members SET state = ?, {column} = ?, note = ? WHERE id = ?",
+                (state, _now(), note, member_id),
+            )
+
+    def note_removal(self, removal_id: int, note: str) -> None:
+        self.conn.execute("UPDATE removals SET note = ? WHERE id = ?", (note, removal_id))
+
+    def mark_deleted_for_good(self, file_id: int, sha256: str) -> None:
+        """Remember that the owner deleted this removed file for good.
+
+        The `files` row stays, so the hash stays remembered and no source
+        brings the photo back; the row leaves every list and count, the
+        way a file deleted from the folder by hand does (`library_removed`).
+        """
+        self.conn.execute(
+            "INSERT OR IGNORE INTO library_removed (file_id, sha256, removed_at, run_id) VALUES (?, ?, ?, NULL)",
+            (file_id, sha256, _now()),
+        )
+
+    # ------------------------------------------------------------------
+    # Duplicate groups the owner dismissed (schema v28)
+    # ------------------------------------------------------------------
+
+    def note_found_videos(self, file_ids: Iterable[int]) -> None:
+        """Remember that the scan moved these videos out of the photos folder, for Home to mention once."""
+        now = _now()
+        self.conn.executemany(
+            "INSERT OR REPLACE INTO video_notices (file_id, noticed_at, acknowledged_at) VALUES (?, ?, NULL)",
+            [(int(file_id), now) for file_id in file_ids],
+        )
+
+    def found_video_ids(self) -> list[int]:
+        """The videos the scan moved that the owner has not been told about yet, oldest first."""
+        rows = self.conn.execute(
+            "SELECT file_id FROM video_notices WHERE acknowledged_at IS NULL ORDER BY noticed_at, file_id"
+        ).fetchall()
+        return [int(row[0]) for row in rows]
+
+    def acknowledge_found_videos(self, file_ids: Iterable[int] | None = None) -> int:
+        """The owner has seen the notice (all of it, or for these files). Returns how many rows changed."""
+        now = _now()
+        if file_ids is None:
+            cursor = self.conn.execute(
+                "UPDATE video_notices SET acknowledged_at = ? WHERE acknowledged_at IS NULL", (now,)
+            )
+            return int(cursor.rowcount)
+        changed = 0
+        for file_id in file_ids:
+            cursor = self.conn.execute(
+                "UPDATE video_notices SET acknowledged_at = ? WHERE file_id = ? AND acknowledged_at IS NULL",
+                (now, int(file_id)),
+            )
+            changed += int(cursor.rowcount)
+        return changed
+
+    def dismiss_duplicate_group(self, *, signature: str, group_kind: str, how: str, members: Sequence[str], who: str) -> None:
+        """Remember that the owner does not want this group offered again. `how` is `not_same` or `keep_all`."""
+        self.conn.execute(
+            "INSERT OR REPLACE INTO duplicate_dismissals (signature, group_kind, how, members_json, who, decided_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (signature, group_kind, how, json.dumps(list(members)), who, _now()),
+        )
+
+    def undismiss_duplicate_group(self, signature: str) -> bool:
+        before = self.conn.total_changes
+        self.conn.execute("DELETE FROM duplicate_dismissals WHERE signature = ?", (signature,))
+        return self.conn.total_changes > before
+
+    def dismissed_duplicate_groups(self) -> dict[str, str]:
+        """`signature -> how` for every group the owner dismissed."""
+        rows = self.conn.execute("SELECT signature, how FROM duplicate_dismissals").fetchall()
+        return {str(row[0]): str(row[1]) for row in rows}
 
     def _consolidation_with_members(self, row: sqlite3.Row) -> ConsolidationRow:
         members = self.conn.execute(
@@ -9448,6 +9809,37 @@ def _group_row(row: sqlite3.Row, members: tuple[VariantMemberRow, ...]) -> Varia
         members=members,
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+    )
+
+
+def _consolidation_member(m: sqlite3.Row) -> ConsolidationMemberRow:
+    return ConsolidationMemberRow(
+        id=int(m["id"]),
+        consolidation_id=int(m["consolidation_id"]),
+        file_id=int(m["file_id"]),
+        sha256=str(m["sha256"]),
+        library_path=str(m["library_path"]),
+        set_aside_path=str(m["set_aside_path"]),
+        state=str(m["state"]),
+        moved_at=m["moved_at"],
+        restored_at=m["restored_at"],
+        note=str(m["note"] or ""),
+    )
+
+
+def _removal_member(m: sqlite3.Row) -> RemovalMemberRow:
+    return RemovalMemberRow(
+        id=int(m["id"]),
+        removal_id=int(m["removal_id"]),
+        file_id=int(m["file_id"]),
+        sha256=str(m["sha256"]),
+        library_path=str(m["library_path"]),
+        removed_path=str(m["removed_path"]),
+        state=str(m["state"]),
+        moved_at=m["moved_at"],
+        restored_at=m["restored_at"],
+        deleted_at=m["deleted_at"],
+        note=str(m["note"] or ""),
     )
 
 

@@ -73,6 +73,16 @@ thumbnails_root = "C:\\Example\\you\\AppData\\Local\\PhotoFlow\\Thumbnails"
 # library_root, nor contain them.
 export_root = "C:\\Example\\you\\Pictures\\PhotoFlow photo books"
 
+# Optional. A folder of their own for videos ("Your videos" in Settings). Left
+# out, videos are filed among the photos under library_root. Set, a video is
+# filed under videos_root/<YYYY>/<MM>/ by the same date and name rules; only
+# video files go there. It may not be library_root, staging_root, the
+# thumbnails folder or export_root, nor inside or around any of them. Setting
+# it moves nothing: `photoflow videos` says what a move would do and
+# `photoflow videos move` does it. While the folder cannot be reached (an
+# unplugged drive) videos wait in staging and photos are filed as usual.
+# videos_root = "C:\\Example\\you\\Videos\\PhotoFlow"
+
 # Where the JSONL audit trail (`photoflow.jsonl`) is written. This is the
 # record that answers "when a picture is reported missing, where did it go".
 # It is rotated by size (see [logging]). The dated `photoflow sync` logs
@@ -128,6 +138,12 @@ default = "since-last-sync"
 # get `-<id>` on the later one. Applies to files placed from then on.
 # Other presets: "{date}_{time}_{stem}" and "{date}_{time}".
 name_format = "{stem}-{id}"
+
+# With [paths] videos_root set: whether the video half of a Live Photo stays
+# beside its still in the photos folder (true, the default, so the photo
+# still plays) or is filed with the videos (false). Ignored without
+# videos_root.
+# live_clips_with_photo = true
 
 [dates]
 # How far apart two trustworthy date sources (EXIF, QuickTime, the iCloud

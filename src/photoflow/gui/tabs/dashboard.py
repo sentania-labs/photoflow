@@ -850,14 +850,14 @@ class DashboardTab(QWidget):
             (
                 "set_aside",
                 Card(
-                    "Set aside",
+                    "Removed",
                     [
-                        f"{set_aside.files} file(s), {format_bytes(set_aside.bytes)}, moved aside by "
-                        f"{set_aside.consolidations} consolidation(s) you approved. Folder: {set_aside.folder}. "
-                        "Undo consolidation in the inspector puts a group back; PhotoFlow never empties the folder, you do."
+                        f"{set_aside.files} file(s), {format_bytes(set_aside.bytes)} in Removed, "
+                        f"{set_aside.consolidations} duplicate clean-up(s) among them. Folder: {set_aside.folder}. "
+                        "Put them back or delete them from Removed in Photos; PhotoFlow never empties the folder, you do."
                         if set_aside.files or set_aside.consolidations
-                        else f"Nothing set aside. Folder: {set_aside.folder}. Consolidating a duplicate or variant group "
-                        "from the inspector (or the Browser's selection bar) moves the other copies here, reversibly."
+                        else f"Nothing in Removed. Folder: {set_aside.folder}. Photos you remove, and the extra copies "
+                        "of a duplicate you clean up, are moved here, reversibly."
                     ],
                 ),
             )

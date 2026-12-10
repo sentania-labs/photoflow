@@ -87,6 +87,8 @@ HOLDS: dict[str, frozenset[str]] = {
     JobKind.CONSOLIDATE: frozenset({LIBRARY}),
     JobKind.CONSOLIDATE_UNDO: frozenset({LIBRARY}),
     JobKind.MISMATCH_ACTION: frozenset({LIBRARY}),
+    JobKind.REMOVED_ACTION: frozenset({LIBRARY}),
+    JobKind.VIDEOS_ACTION: frozenset({LIBRARY}),
     # The photo book is copied out of the folders, so it holds them too.
     JobKind.EXPORT: frozenset({PHOTO_BOOK, LIBRARY}),
     JobKind.EXPORT_EXCLUSION: frozenset({PHOTO_BOOK}),
@@ -217,6 +219,8 @@ FOREGROUND_WORDS = {
     JobKind.CONSOLIDATE: "Combining copies of a photo",
     JobKind.CONSOLIDATE_UNDO: "Undoing a combine",
     JobKind.MISMATCH_ACTION: "Updating photos",
+    JobKind.REMOVED_ACTION: "Updating photos",
+    JobKind.VIDEOS_ACTION: "Moving videos",
     JobKind.INDEX_FORGET: "Updating photos",
     JobKind.AI_ACTION: "Asking the AI service",
     JobKind.PEOPLE_ACTION: "Updating people",

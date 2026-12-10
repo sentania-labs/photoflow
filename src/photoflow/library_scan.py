@@ -32,6 +32,7 @@ from photoflow.local import MEDIA_SUFFIXES
 from photoflow.mismatch import judge_mismatches, mismatch_for
 from photoflow.place import PlaceReport, recover_open_moves
 from photoflow.stop import stop_requested
+from photoflow.videos import move_found
 
 __all__ = [
     "GUARD_MIN_KNOWN",
@@ -100,6 +101,10 @@ class LibraryScanReport:
     dates_decided: int = 0
     run_row: int | None = None
     notes: list[str] = field(default_factory=list)
+    #: The files this sweep adopted as new, by id, and of those the videos it
+    #: then moved to the videos folder (`photoflow.videos.move_found`).
+    adopted_ids: list[int] = field(default_factory=list)
+    videos_moved_ids: list[int] = field(default_factory=list)
 
     @property
     def exit_code(self) -> ExitCode:
@@ -125,6 +130,7 @@ class LibraryScanReport:
             "mismatches_cleared": self.mismatches_cleared,
             "guarded": self.guarded,
             "complete": self.complete,
+            **({"videos_moved": len(self.videos_moved_ids)} if self.videos_moved_ids else {}),
         }
 
 
@@ -320,6 +326,12 @@ def _run(
     if not stop_requested():
         _read_dates(config, sink=sink, catalog=catalog, report=report, touched=touched_accounts)
     catalog.settle_adopted_dates()
+    if report.adopted_ids and not stop_requested() and getattr(config, "videos_root", None) is not None:
+        # A video the owner copied into the photos folder goes to the videos
+        # folder, by the journal, and the sweep says so. Only the files this
+        # sweep adopted: one the owner put back is known and is left alone.
+        found = move_found(config, report.adopted_ids, catalog=catalog, sink=sink, stream=stream)
+        report.videos_moved_ids.extend(found.moved_ids)
     _record_mismatches(config, sink=sink, catalog=catalog, report=report, run_id=run_id)
 
     if (not complete and not stopped) or report.guarded or report.folders_unreadable or report.unreadable:
@@ -529,6 +541,7 @@ def _adopt_new(
         if file_id is None:
             continue
         remember(relative, sha256, size, mtime)
+        report.adopted_ids.append(file_id)
         removed_ids = catalog.library_removed_ids()
         duplicate_of = next((c.path for c in known if c.id not in removed_ids and c.id != file_id), None)
         report.new += 1

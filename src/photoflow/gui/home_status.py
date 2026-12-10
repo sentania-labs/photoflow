@@ -77,6 +77,8 @@ CHECK, SIGN_IN, STOP, DATES, REPAIR, REVIEW_FILES, CHOOSE_FOLDER, TURN_ON, SETTI
     "wrong_folder",
     "see_left",
 )
+#: The videos the folder scan moved out of the photos folder: show them, with the way to put them back.
+VIDEOS_FOUND = "videos_found"
 
 STOPPED_NOTE = "You stopped this check, and it picks up where it left off next time."
 SCHEDULER_FORMATS = ("%m/%d/%Y %I:%M:%S %p", "%m/%d/%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S")
@@ -807,6 +809,30 @@ def build_view(
                 mismatch_model.left_title(left),
                 "PhotoFlow doesn't mention them. You can look at them again.",
                 Do("See them", SEE_LEFT),
+                Tone.WAIT,
+            )
+        )
+    found = getattr(dashboard, "videos_found", 0)
+    if found:
+        also.append(
+            AlsoRow(
+                "folder",
+                f"{_count(found, 'video', 'videos')} you put in your photos folder "
+                f"{'was' if found == 1 else 'were'} moved to your videos folder",
+                "Same year and month, in the videos folder. You can put them back.",
+                Do("Show them", VIDEOS_FOUND),
+                Tone.WAIT,
+            )
+        )
+    if getattr(dashboard, "videos_unreachable", False):
+        waiting = getattr(dashboard, "videos_waiting", 0)
+        also.append(
+            AlsoRow(
+                "folder",
+                "Your videos folder can't be reached",
+                (f"{_count(waiting, 'new video is', 'new videos are')} waiting for it. " if waiting else "New videos will wait for it. ")
+                + "Photos carry on as usual.",
+                Do("Open Settings", SETTINGS),
                 Tone.WAIT,
             )
         )

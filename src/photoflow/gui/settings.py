@@ -54,10 +54,12 @@ from photoflow.gui.cards import (
     Card,
     NavRow,
     Row,
+    Toggle,
     muted,
     repolish,
     section,
 )
+from photoflow.gui.engine import EVERY_SOURCE, Job, JobKind
 from photoflow.gui.config_writer import plain_config_error, write_config_file
 from photoflow.gui.folders import MoveLibraryDialog, validate_path
 from photoflow.gui.sources import SourcesTab, _confirm
@@ -219,6 +221,29 @@ class PlacesCard(Card):
         self.exp_open.clicked.connect(lambda: _open_folder(self._hub.folder("exp")))
         self.exp_change.clicked.connect(lambda: self._hub.choose_folder("exp"))
         self.add(self.lib_row)
+        # Your videos: off until a folder is chosen. Videos then go there, by year and month, instead of
+        # among the photos. Choosing one offers, once, to move the videos already in the photos folder.
+        self.vid_open = _small_button("Open")
+        self.vid_change = _small_button("Choose...")
+        self.vid_off = _small_button("Turn off")
+        self.vid_row = Row("Your videos", "", self.vid_open, self.vid_change, self.vid_off, elide=True)
+        self.vid_open.clicked.connect(lambda: _open_folder(self.videos_folder()))
+        self.vid_change.clicked.connect(self.choose_videos)
+        self.vid_off.clicked.connect(lambda: self.set_videos(None))
+        self.add(self.vid_row)
+        self.clips_toggle = Toggle()
+        self.clips_toggle.setAccessibleName("Keep Live Photo clips with their photo")
+        self.clips_row = Row(
+            "Keep Live Photo clips with their photo",
+            "The short clip behind a Live Photo stays beside it, so the photo still plays.",
+            self.clips_toggle,
+        )
+        self.clips_toggle.clicked.connect(self._on_clips_toggled)
+        self.add(self.clips_row)
+        self._videos_question: tuple[str | None, str | None] | None = None
+        controller = getattr(hub, "_controller", None)
+        if controller is not None and hasattr(controller, "job_finished"):
+            controller.job_finished.connect(self._on_job_finished)
         self.add(self.exp_row)
 
         self.name_combo = QComboBox()
@@ -271,10 +296,121 @@ class PlacesCard(Card):
         folders = self._hub.folders()
         self.lib_row.sub.setText(folders["lib"])
         self.exp_row.sub.setText(folders["exp"])
+        self._reload_videos()
         fmt = self._hub.config.name_format if self._hub.config is not None else DEFAULT_NAME_FORMAT
         self._set_name_format(fmt)
         for widget in (self.name_combo, self.name_edit):
             widget.setEnabled(self._hub.config is not None)
+
+    # -- your videos -------------------------------------------------------------
+
+    def videos_folder(self) -> str:
+        """The videos folder in force, or empty when videos go with the photos."""
+        config = self._hub.config
+        root = getattr(config, "videos_root", None) if config is not None else None
+        return str(root) if root is not None else ""
+
+    def _reload_videos(self) -> None:
+        from photoflow.gui import library_model
+        from photoflow.place import root_available
+
+        config = self._hub.config
+        root = self.videos_folder()
+        reachable = not root or root_available(Path(root))
+        self.vid_row.set_sub(library_model.videos_row_words(root or None, reachable=reachable), None if reachable else "bad")
+        self.vid_open.setVisible(bool(root))
+        self.vid_off.setVisible(bool(root))
+        self.vid_change.setText("Change..." if root else "Choose...")
+        self.vid_change.setEnabled(config is not None)
+        self.clips_row.setVisible(bool(root))
+        self.clips_toggle.blockSignals(True)
+        self.clips_toggle.setChecked(bool(getattr(config, "live_clips_with_photo", True)) if config is not None else True)
+        self.clips_toggle.blockSignals(False)
+
+    def choose_videos(self) -> bool:
+        """The Choose button: ask where, then `set_videos`."""
+        current = self.videos_folder() or str(Path(self._hub.folder("lib")).parent)
+        chosen = QFileDialog.getExistingDirectory(self, "Choose a folder for your videos", current)
+        return bool(chosen) and self.set_videos(chosen)
+
+    def set_videos(self, value: str | None) -> bool:
+        """Use `value` as the videos folder (None turns it off), then ask what to do with the videos already filed.
+
+        The setting is saved first, so new videos follow it from now on
+        whatever the answer. A folder that overlaps the photos, the waiting
+        folder, thumbnails or the photo book copies is refused with the reason.
+        """
+        config = self._hub.config
+        if config is None:
+            self._hub.say("Finish setting up your folders first.", bad=True)
+            return False
+        old = self.videos_folder() or None
+        new = value.strip() if value else None
+        if new == old:
+            return False
+        if not self._hub.save(lambda cfg: replace(cfg, videos_root=Path(new) if new else None)):
+            self.reload()
+            return False
+        self.ask_about_videos(previous=old)
+        return True
+
+    def _on_clips_toggled(self, checked: bool) -> None:
+        config = self._hub.config
+        if config is None or bool(getattr(config, "live_clips_with_photo", True)) == bool(checked):
+            return
+        if not self._hub.save(lambda cfg: replace(cfg, live_clips_with_photo=bool(checked))):
+            self.reload()
+            return
+        self.ask_about_videos(previous=self.videos_folder() or None)
+
+    def ask_about_videos(self, *, previous: str | None) -> None:
+        """Ask the worker what the new setting would move; the answer opens the one-time offer."""
+        from photoflow.gui.library_model import VideosRequest
+
+        controller = getattr(self._hub, "_controller", None)
+        config = self._hub.config
+        if controller is None or config is None:
+            return
+        root = self.videos_folder() or None
+        self._videos_question = (root, previous)
+        request = VideosRequest(
+            root=root, clips_with_photo=bool(getattr(config, "live_clips_with_photo", True)), previous_root=previous
+        )
+        controller.submit(Job(JobKind.VIDEOS_STATE, EVERY_SOURCE, videos=request))
+
+    def _on_job_finished(self, result) -> None:
+        from photoflow.gui import library_model
+        from photoflow.gui.library_model import MOVE, VideosRequest, VideosResult
+        from photoflow.gui.tabs import removed as removed_ui
+
+        job = result.job
+        if job.kind == JobKind.VIDEOS_ACTION and isinstance(result.payload, VideosResult):
+            words = library_model.videos_result_words(result.payload)
+            if words and result.payload.action == MOVE:
+                self._hub.say(words, bad=not result.ok, sticky=not result.ok)
+            self._reload_videos()
+            return
+        if job.kind != JobKind.VIDEOS_STATE or self._videos_question is None or not isinstance(result.payload, VideosResult):
+            return
+        root, previous = self._videos_question
+        if (job.videos.root or None) != root:
+            return
+        self._videos_question = None
+        title, body, action = library_model.videos_offer(result.payload)
+        if action is None:
+            if result.payload.to_videos or result.payload.to_photos:
+                self._hub.say(f"{title} {body}".replace("\n\n", " "), bad=True, sticky=True)
+            return
+        back = bool(result.payload.to_photos) and not result.payload.to_videos
+        cancel = "Leave them there" if back else "Only new videos from now on"
+        dialog = removed_ui.ConfirmDialog(title, body, action, cancel=cancel, safe=True, parent=self)
+        if removed_ui.ask(dialog) != QDialog.DialogCode.Accepted:
+            return
+        controller = getattr(self._hub, "_controller", None)
+        if controller is not None and controller.submit(
+            Job(JobKind.VIDEOS_ACTION, EVERY_SOURCE, videos=VideosRequest(action=MOVE, previous_root=previous))
+        ):
+            self._hub.say("Moving your videos. You can keep using PhotoFlow.", transient=True)
 
     def _set_name_format(self, fmt: str) -> None:
         presets = [value for _title, value in NAME_PRESETS]

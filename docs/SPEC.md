@@ -100,6 +100,19 @@ PhotoFlow/
 
 This is conceptual, not a mandated migration of existing directories or a final directory schema.
 
+#### A separate tree for videos (optional)
+
+The owner may name a second folder for videos (`[paths] videos_root`, "Your videos" in Settings). It is off by default; with it off, videos are filed among the photos as before.
+
+With it on:
+
+- A video is filed under `<videos folder>/<year>/<month>/` by the same date rule, name rule and placement journal as a photo. Only video files go there (`.mov`, `.mp4`, `.m4v`, `.3gp`, `.avi`, `.mkv`, `.mts`, `.m2ts`, `.wmv`); every other file stays in the photos tree.
+- The video half of a Live Photo stays beside its still, so the photo still plays. This is a setting (`[library] live_clips_with_photo`, default on); with it off the clip is filed with the videos.
+- The videos folder is part of the managed library: the same catalog, the same provenance and integrity checks, the same duplicate and removal rules. It must be separate from the photos folder, the waiting folder, the thumbnails and the photo book copies, with none inside another.
+- Choosing a videos folder never moves anything by itself. The owner is offered, once, to move the videos already filed among the photos; declining leaves them and routes only new videos. The same offer is made in reverse when the setting is turned off or changed. Each move is copy, verify, then delete, through the placement journal, and is refused whole when the folder cannot be reached or has no room.
+- A video the owner later copies into the photos folder by hand is moved to the videos folder when the folder scan finds it. Home says so and offers to put it back; a video put back is left where the owner put it.
+- When the videos folder cannot be reached (an unplugged drive), videos wait in the waiting folder and photos are filed as usual. Home says so.
+
 Actual managed filenames must be collision-safe, stable, and human-readable where practical.
 
 #### Managed filenames (slice 5 rule)
@@ -288,10 +301,39 @@ Review capabilities should include:
 - Recommended canonical version
 - Explicit retain/consolidate actions
 - Batch approval for user-selected verified groups
+- A way to say a proposed group is not one picture, or that every copy is wanted, so it is not proposed again
 
 Approved consolidation must use a recoverable workflow, with an audit trail and defined quarantine/retention behavior.
 
+The quarantine is **Removed** (section 4.4): the copies not kept are moved there, and stay until the owner puts them back or deletes them. The kept copy takes the place of the others in the owner's albums and events.
+
+Exact copies (identical bytes) may be approved together in one action, because nothing distinguishes them; the action is still the owner's, and still recoverable. Look-alikes are decided one group at a time.
+
+A group the owner dismisses is identified by exactly which files (exact copies) or which pictures (look-alikes) were in it. The same group is not proposed again; a group that gains a member is a new group.
+
 Deduplication in the managed library must never cause deletion of source files or iCloud assets.
+
+### 4.4 Removing photos and deleting them for good
+
+The owner may remove files from the managed library: one photo, a selection, or everything a filter shows (every screenshot of one year).
+
+**Remove is a move, and it can be taken back.**
+
+- A removed file goes to the Removed folder inside the library (`<library>/set-aside/<date>/...`) through the placement journal: copy, verify, then delete. It leaves the browser, the counts, albums' contents as shown, exports and the photo book, and is listed under Removed.
+- What was removed, when, by whom and under which filter is recorded, and the removal is audited.
+- A picture is removed whole: the video half of a Live Photo goes with its still, and so does every other library copy of the same bytes. Only a file already in the library can be removed; one still waiting for a date is refused.
+- A small removal of plain photos needs no confirmation, because one click puts it back. A large one, or one that takes photos out of an album or a book year, or includes photos whose kind is only a guess, is confirmed first.
+- A removed file is never brought back by PhotoFlow: not by the next download from iCloud, not by an import from a folder, not by a repair. Its record and its hash stay in the catalog for exactly that reason. A copy of the same bytes that another source still holds, or delivers later, is kept where it is and not filed; it is not shown as a photo of its own. Only the owner brings the picture back, with Put back or by copying it into the photos folder by hand.
+- Put back returns the file to the path it left.
+
+**Delete for good is a separate, explicit act by the owner.**
+
+- Only files already in Removed can be deleted. PhotoFlow never deletes a file from the library in one step, and nothing in Removed expires: no background or scheduled operation deletes anything.
+- Before the owner confirms, PhotoFlow says which of the files exist nowhere else that it knows of (not in iCloud by a recent complete check, no other copy in the library, not from a source folder), and offers to delete everything but those. The default answer is not to delete.
+- Each file is checked before it is deleted: it must be inside the Removed folder, a plain file, and still the bytes the catalog recorded. Anything else is left alone and reported.
+- On Windows the file goes to the Recycle Bin where the drive has one; elsewhere it is deleted.
+- The catalog remembers the deletion (the hash stays), so the photo is not downloaded or imported again.
+- Deleting from the managed library never deletes anything in iCloud or in a source folder (section 2.1).
 
 ---
 
@@ -399,6 +441,7 @@ Provide a responsive visual browser with:
 - Albums and event collections
 - People filters when available
 - Duplicate/review indicators
+- Selecting one photo, several, or everything the current filters show, and removing the selection (section 4.4)
 - Metadata inspection
 - Logical grouping of related assets
 
@@ -583,6 +626,7 @@ Data preservation is a first-class product requirement.
 - Incomplete operations can be resumed safely.
 - Managed filename collisions cannot overwrite existing files.
 - Destructive actions require approval.
+- A file leaves the managed library only by the owner's action, and first to Removed, where it can be put back (section 4.4). Deleting for good is a second, explicit action on files already in Removed; no background operation ever performs it.
 - Duplicate consolidation supports recovery.
 - Source and managed-library deletions remain independent.
 - Catalog corruption must not render original files inaccessible.

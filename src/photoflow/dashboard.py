@@ -448,6 +448,13 @@ class Dashboard:
     wrong_folder: int = 0
     #: How many the owner chose to leave there: Home keeps a way back to the "See them" list while any exist.
     wrong_folder_left: int = 0
+    #: Videos the folder scan found in the photos folder and moved to the
+    #: videos folder, that Home has not shown the owner yet (`photoflow.videos`).
+    videos_found: int = 0
+    #: The videos folder is set and cannot be reached; `videos_waiting` is how
+    #: many downloaded videos wait in the meantime.
+    videos_unreachable: bool = False
+    videos_waiting: int = 0
     #: When this value was built, as a UTC instant.
     built_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds"))
 
@@ -589,7 +596,22 @@ def build_dashboard(
         coverage=coverage_card(config, catalog, now=moment),
         wrong_folder=wrong_folder_count(config, catalog) if getattr(config, "library_root", None) is not None else 0,
         wrong_folder_left=wrong_folder_left_count(config, catalog) if getattr(config, "library_root", None) is not None else 0,
+        **_videos_numbers(config, catalog),
     )
+
+
+def _videos_numbers(config, catalog: Catalog) -> dict[str, object]:
+    """The videos folder's three numbers for Home. All zero with no videos folder set."""
+    from photoflow.place import is_video, root_available
+
+    root = getattr(config, "videos_root", None)
+    if root is None:
+        return {}
+    found = len(catalog.found_video_ids())
+    if root_available(root):
+        return {"videos_found": found}
+    waiting = sum(1 for name in config.source_names() for copy in catalog.unplaced_files(name) if is_video(copy))
+    return {"videos_found": found, "videos_unreachable": True, "videos_waiting": waiting}
 
 
 def suggestions_card(ai: AiConfig, catalog: Catalog) -> SuggestionsCard:

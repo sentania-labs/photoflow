@@ -659,7 +659,7 @@ def test_exclude_and_include_set_the_flag_audited_and_refuse_an_unknown_id_chang
 def test_a_fresh_catalog_has_the_export_tables_and_a_v17_catalog_is_migrated_with_a_backup(tmp_path: Path) -> None:
     db = tmp_path / "catalog.sqlite"
     with Catalog(db) as catalog:
-        assert catalog.schema_version == SCHEMA_VERSION == 27
+        assert catalog.schema_version == SCHEMA_VERSION == 28
     raw = sqlite3.connect(db)
     for table in ("person_faces", "people", "faces", "face_scans", "exports", "export_files", "export_exclusions"):
         raw.execute(f"DROP TABLE {table}")

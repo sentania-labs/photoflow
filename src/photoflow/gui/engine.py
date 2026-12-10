@@ -23,7 +23,7 @@ from photoflow import batch, browser, cli, dashboard, faces, inspector, mismatch
 from photoflow import audit as _audit  # noqa: F401
 from photoflow.catalog import Catalog
 from photoflow.stop import stopping_with
-from photoflow.gui import compare_model, export_model, mismatch_model, suggestions_model
+from photoflow.gui import compare_model, export_model, library_model, mismatch_model, suggestions_model
 from photoflow.exit_codes import ExitCode, RunStatus, exit_code_for
 from photoflow.gui.names import person_name
 from photoflow.gui.preparer import Preparer, Task
@@ -206,6 +206,22 @@ class JobKind:
     #: dashboard's, so the plan is worked out here and not on the UI thread.
     EXPORT_STATE = "export-state"
 
+    #: Removed and Duplicates (`photoflow.remove`, `photoflow.duplicates`).
+    #: `REMOVED_LIST` reads what sits in Removed and, per group, where else
+    #: those bytes exist: a query. `REMOVED_ACTION` is one owner click over
+    #: `Job.removed` (a `photoflow.gui.library_model.RemovedRequest`: remove,
+    #: restore, delete, or leave a duplicate group alone) and returns the
+    #: refreshed list. Remove and restore are journaled moves; delete acts
+    #: only on files already in Removed, each checked first.
+    REMOVED_LIST = "removed-list"
+    REMOVED_ACTION = "removed-action"
+    #: The videos folder (`photoflow.videos`). `VIDEOS_STATE` answers what a
+    #: videos folder would move (`Job.videos`, a `VideosRequest` with no
+    #: action): a query. `VIDEOS_ACTION` moves the videos the saved settings
+    #: ask for, puts some back, or marks Home's notice read.
+    VIDEOS_STATE = "videos-state"
+    VIDEOS_ACTION = "videos-action"
+
     ALL = frozenset(
         {
             SYNC, IMPORT_LOCAL, AUTH_STATUS, AUTH, DOWNLOAD, VERIFY, LOCAL_REPAIR, REVIEW_SET, REVIEW_ACCEPT, REVIEW_UNDO, CLASSIFY_SET,
@@ -213,6 +229,7 @@ class JobKind:
             PEOPLE, PEOPLE_ACTION,
             INDEX, INDEX_FORGET, SUGGEST_LIST, SUGGEST_ACTION, COMPARE_READ, COMPARE_ACTION, EXPORT, EXPORT_STATE,
             EXPORT_EXCLUSION, MISMATCH_LIST, MISMATCH_ACTION,
+            REMOVED_LIST, REMOVED_ACTION, VIDEOS_STATE, VIDEOS_ACTION,
         }
     )
     #: The two consolidation actions from the inspector.
@@ -232,7 +249,10 @@ class JobKind:
     #: does not log their completion, and the Dashboard does not refresh
     #: itself again when one of them finishes.
     QUERIES = frozenset(
-        {DASHBOARD, BROWSER, INSPECT, AI_STATUS, PEOPLE, SUGGEST_LIST, COMPARE_READ, EXPORT_STATE, MISMATCH_LIST}
+        {
+            DASHBOARD, BROWSER, INSPECT, AI_STATUS, PEOPLE, SUGGEST_LIST, COMPARE_READ, EXPORT_STATE, MISMATCH_LIST,
+            REMOVED_LIST, VIDEOS_STATE,
+        }
     )
 
     #: The kinds that run behind everything else. A thumbnail batch writes
@@ -250,7 +270,9 @@ class JobKind:
     #: faces scan, suggestions). The Stop button does not offer them, but
     #: closing the window (`RunEngine.stop_for_close`) reaches them, so closing
     #: during any of them returns within a file, never after a whole pass.
-    PASSES = frozenset({THUMBNAILS, INDEX, VERIFY, PEOPLE_ACTION, SUGGEST_ACTION, MISMATCH_ACTION})
+    PASSES = frozenset(
+        {THUMBNAILS, INDEX, VERIFY, PEOPLE_ACTION, SUGGEST_ACTION, MISMATCH_ACTION, REMOVED_ACTION, VIDEOS_ACTION}
+    )
 
     #: Every kind that closing the window asks to stop.
     STOPPED_BY_CLOSE = STOPPABLE | PASSES
@@ -262,7 +284,7 @@ class JobKind:
     #: are being moved or rewritten (a `VERIFY` only with repair), so it
     #: opens no original until the job ends.
     GETTING = frozenset({SYNC, DOWNLOAD, IMPORT_LOCAL})
-    MOVING = REVIEW | CONSOLIDATION | frozenset({BATCH, LOCAL_REPAIR, MISMATCH_ACTION})
+    MOVING = REVIEW | CONSOLIDATION | frozenset({BATCH, LOCAL_REPAIR, MISMATCH_ACTION, REMOVED_ACTION, VIDEOS_ACTION})
 
     #: What finishing a job of this kind does not do: trigger a refresh of
     #: the catalog-reading tabs, or write a line in the activity log. (Which
@@ -333,6 +355,10 @@ class Job:
     export_state: object = None
     #: `MISMATCH_ACTION`: the `photoflow.gui.mismatch_model.MismatchRequest` to run.
     mismatch: object = None
+    #: `REMOVED_ACTION`: the `photoflow.gui.library_model.RemovedRequest` to run.
+    removed: object = None
+    #: `VIDEOS_STATE` and `VIDEOS_ACTION`: the `photoflow.gui.library_model.VideosRequest`.
+    videos: object = None
     stop: object = field(default_factory=threading.Event, compare=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -368,6 +394,14 @@ class Job:
             raise ValueError(f"{self.kind} needs a wrong-folder request")
         if self.mismatch is not None and self.kind != JobKind.MISMATCH_ACTION:
             raise ValueError(f"{self.kind} takes no wrong-folder request")
+        if self.kind == JobKind.REMOVED_ACTION and self.removed is None:
+            raise ValueError(f"{self.kind} needs a removed request")
+        if self.removed is not None and self.kind != JobKind.REMOVED_ACTION:
+            raise ValueError(f"{self.kind} takes no removed request")
+        if self.kind in (JobKind.VIDEOS_STATE, JobKind.VIDEOS_ACTION) and self.videos is None:
+            raise ValueError(f"{self.kind} needs a videos request")
+        if self.videos is not None and self.kind not in (JobKind.VIDEOS_STATE, JobKind.VIDEOS_ACTION):
+            raise ValueError(f"{self.kind} takes no videos request")
         if self.kind == JobKind.BATCH and self.batch is None:
             raise ValueError(f"{self.kind} needs a batch request")
         if self.batch is not None and self.kind != JobKind.BATCH:
@@ -459,6 +493,14 @@ class Job:
             return "read photos in the wrong folder"
         if self.kind == JobKind.MISMATCH_ACTION:
             return getattr(self.mismatch, "label", "wrong-folder action")
+        if self.kind == JobKind.REMOVED_LIST:
+            return "read removed photos"
+        if self.kind == JobKind.REMOVED_ACTION:
+            return getattr(self.removed, "text", "removed action")
+        if self.kind == JobKind.VIDEOS_STATE:
+            return "read videos"
+        if self.kind == JobKind.VIDEOS_ACTION:
+            return getattr(self.videos, "text", "videos action")
         if self.kind == JobKind.COMPARE_READ:
             return "read comparisons"
         if self.kind == JobKind.EXPORT_STATE:
@@ -1777,6 +1819,27 @@ class RunEngine:
             )
             return JobResult(job=job, status=status, exit_code=exit_code_for(status), payload=payload)
 
+        if job.kind == JobKind.REMOVED_LIST:
+            # A read: the catalog alone, nothing written, no file touched.
+            return JobResult(job=job, status=RunStatus.OK, exit_code=ExitCode.OK,
+                             payload=_removed_result(self._config, components.index))
+
+        if job.kind == JobKind.REMOVED_ACTION:
+            payload, status = _removed_action(self._config, components.index, components.sink, job.removed, stream)
+            stream.flush()
+            return JobResult(job=job, status=status, exit_code=exit_code_for(status),
+                             message=library_model.removed_words(payload), payload=payload)
+
+        if job.kind == JobKind.VIDEOS_STATE:
+            return JobResult(job=job, status=RunStatus.OK, exit_code=ExitCode.OK,
+                             payload=_videos_state(self._config, components.index, job.videos))
+
+        if job.kind == JobKind.VIDEOS_ACTION:
+            payload, status = _videos_action(self._config, components.index, components.sink, job.videos, stream)
+            stream.flush()
+            return JobResult(job=job, status=status, exit_code=exit_code_for(status),
+                             message=library_model.videos_result_words(payload), payload=payload)
+
         if job.kind == JobKind.COMPARE_ACTION:
             # Slice 21: one `photoflow compare` action through the console's
             # own function, on this catalog connection. `run` contacts each
@@ -2009,6 +2072,112 @@ class RunEngine:
             if organized is not None and organized.failed_steps and status in (RunStatus.OK, RunStatus.EMPTY_PERIOD):
                 status, exit_code, message = RunStatus.INCOMPLETE, organized.exit_code, organized.last_line()
         return JobResult(job=job, status=status, exit_code=exit_code, message=message)
+
+
+def _removed_result(config, catalog, **extra) -> library_model.RemovedResult:
+    """Removed as it stands, with what deleting each group (and all of it) would cost."""
+    from photoflow import remove
+
+    view = remove.removed_view(config, catalog)
+    coverage = {group.ref: remove.coverage_of(config, catalog, group.file_ids) for group in view.groups}
+    coverage[""] = remove.coverage_of(config, catalog, [i for group in view.groups for i in group.file_ids])
+    return library_model.RemovedResult(view=view, coverage=coverage, **extra)
+
+
+def _removed_action(config, catalog, sink, request, stream):
+    """One click about Removed. Returns the refreshed result and the job's status."""
+    from photoflow import duplicates, remove
+
+    status = RunStatus.OK
+    extra: dict[str, object] = {"action": request.action}
+    if request.action == library_model.REMOVE:
+        report = remove.remove_files(
+            config, request.ids, label=request.label, via=remove.VIA_BROWSER, catalog=catalog, sink=sink, stream=stream
+        )
+        status = report.status
+        extra.update(
+            done=len(report.removed), refused=tuple(report.refused), failed=len(report.failed),
+            removal_ref=f"r{report.removal_id}" if report.removal_id is not None else "",
+        )
+    elif request.action == library_model.RESTORE:
+        report = remove.restore_files(
+            config, file_ids=request.ids or None, group=request.group, everything=request.everything,
+            via=remove.VIA_BROWSER, catalog=catalog, sink=sink, stream=stream,
+        )
+        status = report.status
+        extra.update(done=len(report.restored), refused=tuple(report.refused), failed=len(report.failed), gone=len(report.gone))
+    elif request.action == library_model.DELETE:
+        report = remove.delete_forever(
+            config, file_ids=request.ids or None, group=request.group, everything=request.everything,
+            via=remove.VIA_BROWSER, catalog=catalog, sink=sink, stream=stream,
+        )
+        status = report.status
+        extra.update(
+            done=len(report.deleted) + len(report.gone), refused=tuple(report.refused), failed=len(report.failed),
+            recycled=report.recycled,
+        )
+    elif request.action == library_model.DISMISS:
+        try:
+            duplicates.dismiss(
+                catalog, sink, kind=request.kind, file_ids=request.ids, how=request.how, who=remove.whoami()
+            )
+            extra.update(done=1)
+        except ValueError as exc:
+            status = RunStatus.INCOMPLETE
+            extra.update(refused=tuple((file_id, str(exc)) for file_id in request.ids[:1]))
+    else:
+        raise cli.ConfigError(f"unknown removed action {request.action!r}")
+    return _removed_result(config, catalog, **extra), status
+
+
+def _videos_state(config, catalog, request) -> library_model.VideosResult:
+    """What using `request.root` as the videos folder would move, and the videos Home still has to mention."""
+    from photoflow import videos
+
+    root = Path(request.root) if request.root else None
+    asked = replace(config, videos_root=root, live_clips_with_photo=bool(request.clips_with_photo))
+    previous = Path(request.previous_root) if request.previous_root else getattr(config, "videos_root", None)
+    plan = videos.plan_moves(asked, catalog, previous_root=previous if previous != root else None)
+    found = []
+    for file_id in catalog.found_video_ids():
+        copy = catalog.copy_by_id(file_id)
+        if copy is not None:
+            found.append((file_id, Path(copy.path).name))
+    return library_model.VideosResult(
+        root=str(root) if root is not None else None,
+        to_videos=plan.to_videos, to_photos=plan.to_photos, bytes=plan.bytes, free=plan.free,
+        available=plan.available, fits=plan.fits, clips_staying=plan.clips_staying, in_place=plan.in_place,
+        found=tuple(found),
+    )
+
+
+def _videos_action(config, catalog, sink, request, stream):
+    from photoflow import videos
+
+    status = RunStatus.OK
+    moved = failed = skipped = 0
+    message = ""
+    if request.action == library_model.MOVE:
+        report = videos.move_videos(
+            config, catalog=catalog, sink=sink, stream=stream, via="gui",
+            previous_root=Path(request.previous_root) if request.previous_root else None,
+        )
+        status, moved, failed, skipped, message = report.status, report.moved, report.failed, report.skipped, report.message
+    elif request.action == library_model.PUT_BACK:
+        report = videos.put_back(config, request.ids, catalog=catalog, sink=sink, stream=stream)
+        status, moved, failed, skipped, message = report.status, report.moved, report.failed, report.skipped, report.message
+    elif request.action == library_model.SEEN:
+        catalog.acknowledge_found_videos(request.ids or None)
+    else:
+        raise cli.ConfigError(f"unknown videos action {request.action!r}")
+    root = getattr(config, "videos_root", None)
+    return (
+        library_model.VideosResult(
+            action=request.action, root=str(root) if root is not None else None,
+            moved=moved, failed=failed, skipped=skipped, message=message,
+        ),
+        status,
+    )
 
 
 def _needs_to_write(outcome: object) -> bool:

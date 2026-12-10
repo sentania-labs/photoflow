@@ -235,7 +235,7 @@ def test_a_fresh_catalog_has_the_face_tables_and_a_v18_catalog_is_migrated_with_
 
     db = tmp_path / "catalog.sqlite"
     with Catalog(db) as catalog:
-        assert catalog.schema_version == SCHEMA_VERSION == 27
+        assert catalog.schema_version == SCHEMA_VERSION == 28
         tables = {row[0] for row in catalog.conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         assert {"face_scans", "faces", "people", "person_faces"} <= tables
         assert RUN_KIND_FACES == "faces"

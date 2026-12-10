@@ -94,6 +94,7 @@ like any other file, so a duplicate mark never hides the only good copy.
 from __future__ import annotations
 
 from photoflow.stop import stop_requested
+from photoflow.thumbnails import KIND_VIDEO, media_kind
 
 import hashlib
 import json
@@ -165,6 +166,14 @@ __all__ = [
     "PLACED_UNDONE",
     "PLACED_SET_ASIDE",
     "PLACED_RESTORED",
+    "PLACED_VIDEO_MOVED",
+    "PENDING_VIDEOS_FOLDER",
+    "VideoRouting",
+    "destination_root",
+    "is_live_clip",
+    "is_video",
+    "root_available",
+    "tree_root_of",
     "CopyFailed",
     "DeleteFailed",
     "Eligible",
@@ -209,6 +218,13 @@ PLACED_UNDONE = "correction_undone"
 #: first to tell a set-aside file from a placed one.
 PLACED_SET_ASIDE = PLACEMENT_REASON_SET_ASIDE
 PLACED_RESTORED = PLACEMENT_REASON_RESTORED
+#: A placed video moved between the photos tree and the videos tree because
+#: `[paths] videos_root` (or the Live Photo clip setting) changed, or because
+#: the folder scan found it copied into the photos folder (`photoflow.videos`).
+PLACED_VIDEO_MOVED = "video_moved"
+#: Why a video with a decision stayed in staging: the videos folder could not
+#: be reached (a drive not plugged in). `place.item` outcome `pending`.
+PENDING_VIDEOS_FOLDER = "videos_folder_unavailable"
 
 #: Why a file was held (`needs_review.reason`, audit `reason`). The closed set.
 HOLD_LOW = CONFIDENCE_LOW
@@ -224,6 +240,9 @@ OUTCOME_HELD = "held"
 OUTCOME_PENDING = "pending"
 OUTCOME_FAILED = "failed"
 OUTCOME_DUPLICATE = "duplicate"
+#: The reason on a `duplicate` outcome whose bytes the owner removed
+#: (`photoflow.remove`): the copy stays where it is and is not filed.
+DUPLICATE_OF_REMOVED = "owner_removed_these_bytes"
 #: The reason on a `duplicate` outcome.
 DUPLICATE_IN_LIBRARY = "library_has_bytes"
 
@@ -296,6 +315,9 @@ class PlaceReport:
     #: date (slice 12): a correction whose move an earlier process did not
     #: begin or finish, completed by this run.
     corrected: int = 0
+    #: Videos with a decision left in staging because the videos folder
+    #: could not be reached. Counted in `pending` too.
+    videos_waiting: int = 0
     message: str = ""
 
     @property
@@ -304,6 +326,7 @@ class PlaceReport:
 
     def counts(self) -> dict[str, object]:
         return {
+            **({"videos_waiting": self.videos_waiting} if self.videos_waiting else {}),
             "candidates": self.candidates,
             "placed": self.placed,
             "held": self.held,
@@ -317,6 +340,74 @@ class PlaceReport:
             "corrected": self.corrected,
             "dry_run": self.dry_run,
         }
+
+
+@dataclass(frozen=True)
+class VideoRouting:
+    """Where videos are filed: `[paths] videos_root` and `[library] live_clips_with_photo`.
+
+    `root` None is the default: one tree, every file under `library_root`.
+    """
+
+    root: Path | None = None
+    clips_with_photo: bool = True
+
+    @classmethod
+    def of(cls, config) -> "VideoRouting":
+        """The routing a config asks for. Typed loosely, like every `config` here."""
+        root = getattr(config, "videos_root", None)
+        return cls(root=Path(root) if root is not None else None, clips_with_photo=bool(getattr(config, "live_clips_with_photo", True)))
+
+
+def is_video(copy: CopyRecord) -> bool:
+    """Whether the file is a video by its extension (`thumbnails.VIDEO_SUFFIXES`), the rule every pass uses."""
+    return media_kind(copy.path) == KIND_VIDEO
+
+
+def is_live_clip(copy: CopyRecord, decision: DateRow | None) -> bool:
+    """Whether a video is a Live Photo's video half: iCloud's complement, or one a date decision paired with a still."""
+    if not is_video(copy):
+        return False
+    if copy.role == "complement":
+        return True
+    return decision is not None and decision.paired_with is not None and decision.paired_with != copy.id
+
+
+def destination_root(copy: CopyRecord, decision: DateRow | None, *, library_root: Path, videos: VideoRouting) -> Path:
+    """The tree one file is filed under: the videos folder for a video when one is set, else the library.
+
+    A Live Photo's video half follows `clips_with_photo`: beside its still
+    in the library (the default), or with the other videos.
+    """
+    if videos.root is None or not is_video(copy):
+        return library_root
+    if videos.clips_with_photo and is_live_clip(copy, decision):
+        return library_root
+    return videos.root
+
+
+def tree_root_of(path: str | Path, *, library_root: Path, videos_root: Path | None) -> Path:
+    """The tree a placed file sits in now: the videos folder when its path is under it, else the library."""
+    if videos_root is not None:
+        prefix = videos_root.as_posix().rstrip("/") + "/"
+        if Path(path).as_posix().startswith(prefix):
+            return videos_root
+    return library_root
+
+
+def root_available(root: Path) -> bool:
+    """Whether a tree can be written to: the folder is there, or the drive or share it names is.
+
+    A videos folder on a drive that is not plugged in has no anchor to
+    create it under; nothing is created to find out.
+    """
+    try:
+        if root.is_dir():
+            return True
+        anchor = Path(root.anchor) if root.anchor else Path(".")
+        return anchor.is_dir()
+    except OSError:
+        return False
 
 
 @dataclass(frozen=True)
@@ -366,6 +457,7 @@ def run_place(
     # by hand is folded onto his copy, not filed a second time.
     local_sources = frozenset(config.local_source_names()) | {LIBRARY_SOURCE}
     name_format = getattr(config, "name_format", DEFAULT_NAME_FORMAT)
+    videos = VideoRouting.of(config)
     run_id = (
         None
         if dry_run
@@ -377,6 +469,7 @@ def run_place(
             "account": account.name,
             "photoflow_version": __version__,
             "library_root": library_root.as_posix(),
+            **({"videos_root": videos.root.as_posix()} if videos.root is not None else {}),
             "timezone": config.period.timezone,
             "dry_run": dry_run,
             "run_row": run_id,
@@ -394,6 +487,7 @@ def run_place(
             stream=stream,
             dry_run=dry_run,
             local_sources=local_sources,
+            videos=videos,
         )
     except BaseException as exc:
         if run_id is not None:
@@ -420,8 +514,11 @@ def _run_place(
     dry_run: bool,
     local_sources: frozenset[str] = frozenset(),
     name_format: str = DEFAULT_NAME_FORMAT,
+    videos: VideoRouting = VideoRouting(),
 ) -> PlaceReport:
     report = PlaceReport(status=RunStatus.OK, dry_run=dry_run)
+    # Looked at once per run: a drive plugged in halfway is next run's news.
+    videos_ready = videos.root is None or root_available(videos.root)
 
     # Interrupted moves first. A file whose move completes here is no longer
     # unplaced; one whose move is rolled back is placed afresh below.
@@ -442,6 +539,7 @@ def _run_place(
     replace_corrected(
         account, library_root=library_root, zone=zone, catalog=catalog, sink=sink,
         report=report, still_open=still_open, dry_run=dry_run, name_format=name_format,
+        videos_root=videos.root,
     )
 
     # Duplicate marks are reconsidered every run. A mark says the library
@@ -481,6 +579,26 @@ def _run_place(
                 ),
             )
             continue
+        taken_out = catalog.owner_removed_copy_of(copy.sha256, exclude_file_id=copy.id)
+        if taken_out is not None:
+            # The owner removed this picture. Another copy of the same bytes,
+            # from any source, does not bring it back: it is kept where it
+            # is, marked, and filed only if the owner puts the picture back
+            # and the usual duplicate rule then lets it.
+            report.duplicates += 1
+            if not dry_run:
+                catalog.mark_duplicate(
+                    copy.id, sha256=copy.sha256, duplicate_of=taken_out.id or 0, library_path=taken_out.path
+                )
+            _emit_item(
+                sink, account, copy, OUTCOME_DUPLICATE, reason=DUPLICATE_OF_REMOVED,
+                dest=Path(taken_out.path), dry_run=dry_run,
+                message=(
+                    f"you removed this picture (file {taken_out.id}); this copy is kept where it is and not placed. "
+                    "Put back, in Removed, returns it"
+                ),
+            )
+            continue
         verdict = _judge(copy, catalog, this_run=this_run)
         if verdict is None:
             report.pending += 1
@@ -494,8 +612,20 @@ def _run_place(
             continue
 
         year, month = year_month(verdict.chosen, zone)
+        root = destination_root(copy, verdict.decision, library_root=library_root, videos=videos)
+        if root != library_root and not videos_ready:
+            # Decided and ready to file, but its tree is not there. It waits
+            # in staging, untouched, and the photos carry on.
+            report.pending += 1
+            report.videos_waiting += 1
+            _emit_item(
+                sink, account, copy, OUTCOME_PENDING, reason=PENDING_VIDEOS_FOLDER, chosen=verdict.chosen,
+                message=f"the videos folder cannot be reached: {root.as_posix()}; the video waits in staging",
+                dry_run=dry_run,
+            )
+            continue
         dest = library_destination(
-            copy, verdict.chosen, verdict.decision, library_root=library_root, zone=zone,
+            copy, verdict.chosen, verdict.decision, library_root=root, zone=zone,
             catalog=catalog, taken=taken, stills=stills, name_format=name_format,
         )
         if dry_run:
@@ -590,6 +720,7 @@ def replace_corrected(
     dry_run: bool = False,
     only: frozenset[int] | None = None,
     name_format: str = DEFAULT_NAME_FORMAT,
+    videos_root: Path | None = None,
 ) -> list[tuple[CopyRecord, object]]:
     """Move every placed file the owner has corrected whose folder disagrees with its decision.
 
@@ -644,8 +775,12 @@ def replace_corrected(
         ):
             continue
         reason = PLACED_CORRECTED if decision.source == DATE_SOURCE_OWNER else PLACED_UNDONE
+        # A new date moves a file to another month, never to the other tree:
+        # a video in the videos folder stays there, one still filed with
+        # the photos stays with them (`photoflow.videos` moves between trees).
         dest = library_destination(
-            copy, chosen, decision, library_root=library_root, zone=zone,
+            copy, chosen, decision,
+            library_root=tree_root_of(copy.path, library_root=library_root, videos_root=videos_root), zone=zone,
             catalog=catalog, taken=taken, stills=stills, name_format=name_format,
         )
         taken.add(dest.as_posix())
@@ -904,6 +1039,16 @@ def _release_stale_marks(
         else:
             why = _holder_intact(holder, copy.sha256)
         if why is None:
+            continue
+        if catalog.owner_removed_copy_of(copy.sha256, exclude_file_id=copy.id) is not None:
+            # The copy the mark named left because the owner removed the
+            # picture, not because it was lost: the mark stands.
+            continue
+        if catalog.consolidation_member_for_file(mark.duplicate_of) is not None:
+            # The copy the mark named was set aside by the owner choosing
+            # another copy of the picture to keep. Filing this one would
+            # bring back what that decision took out; the mark stands until
+            # the consolidation is undone.
             continue
         report.released += 1
         released.append(copy)
@@ -1545,10 +1690,17 @@ def _finish(
             f"Run: photoflow review --account {account}",
             file=stream,
         )
-    if report.pending:
+    undecided = report.pending - report.videos_waiting
+    if undecided > 0:
         print(
-            f"{report.pending} file(s) have no date decision yet. "
+            f"{undecided} file(s) have no date decision yet. "
             f"Run: photoflow dates --account {account}",
+            file=stream,
+        )
+    if report.videos_waiting:
+        print(
+            f"{report.videos_waiting} video(s) are waiting in staging: the videos folder cannot be reached. "
+            "Nothing is lost; the next run files them once the folder is back.",
             file=stream,
         )
     if report.message:
