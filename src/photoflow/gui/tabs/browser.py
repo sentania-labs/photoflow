@@ -2702,7 +2702,7 @@ class BrowserTab(QWidget):
         book_years = {album.id for album in (self.index.albums if self.index is not None else ()) if album.book_year}
         in_book = sum(1 for item in items if any(album_id in book_years for album_id, _name in item.albums))
         in_albums = sum(1 for item in items if any(album_id not in book_years for album_id, _name in item.albums))
-        unsure = sum(1 for item in items if item.confidence in ("low", "conflict"))
+        unsure = sum(1 for item in items if item.kind_guess)
         question = library_model.remove_confirmation(len(items), unsure=unsure, in_albums=in_albums, in_book=in_book)
         if question is not None:
             title, body, action = question

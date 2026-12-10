@@ -6,9 +6,8 @@ whole. It draws from a `photoflow.gui.library_model.RemovedResult` and asks
 for everything through one signal carrying a `RemovedRequest`; the worker
 owns the catalog and the files.
 
-Deleting is the one thing here that cannot simply be put back, so its
-dialog says first which files exist nowhere else, its default button is
-Cancel, and it offers to delete everything but those.
+Deleting is the one thing here that cannot simply be put back, so it is
+asked about once and the default button is Cancel.
 """
 
 from __future__ import annotations
@@ -32,12 +31,9 @@ from PySide6.QtWidgets import (
 from photoflow.duplicates import HOW_KEEP_ALL, HOW_NOT_SAME, KIND_EXACT, DuplicateGroup
 from photoflow.gui import library_model
 from photoflow.gui.library_model import DELETE, RESTORE, RemovedRequest, RemovedResult
-from photoflow.remove import Coverage, RemovedGroup
+from photoflow.remove import RemovedGroup
 
 __all__ = [
-    "CHOICE_ALL",
-    "CHOICE_BUT_ONLY",
-    "CHOICE_CANCEL",
     "CompareCopiesDialog",
     "ConfirmDialog",
     "DeleteForeverDialog",
@@ -47,7 +43,6 @@ __all__ = [
     "recycle_bin_here",
 ]
 
-CHOICE_CANCEL, CHOICE_ALL, CHOICE_BUT_ONLY = 0, 1, 2
 
 #: How many pictures a Removed card shows before "and N more".
 STRIP = 6
@@ -121,15 +116,13 @@ class ConfirmDialog(QDialog):
 
 
 class DeleteForeverDialog(QDialog):
-    """Delete forever: what cannot be got back first, Cancel as the default, and "all but the only copies"."""
+    """Delete forever: one question, Cancel as the default."""
 
-    def __init__(self, count: int, size: int, coverage: Coverage | None, *, recycle: bool,
-                 parent: QWidget | None = None) -> None:
+    def __init__(self, count: int, size: int, *, recycle: bool, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        title, body, only = library_model.delete_confirmation(count, size, coverage, recycle=recycle)
+        title, body = library_model.delete_confirmation(count, size, recycle=recycle)
         self.setWindowTitle("Delete forever")
         self.setFixedWidth(540)
-        self.choice = CHOICE_CANCEL
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(14)
@@ -143,23 +136,14 @@ class DeleteForeverDialog(QDialog):
         self.cancel_button.setProperty("variant", "ghost")
         self.cancel_button.clicked.connect(self.reject)
         row.addWidget(self.cancel_button)
-        self.but_only_button: QPushButton | None = None
-        if 0 < only < count:
-            self.but_only_button = QPushButton(f"Delete all but those {only:,}")
-            self.but_only_button.clicked.connect(lambda: self._choose(CHOICE_BUT_ONLY))
-            row.addWidget(self.but_only_button)
         self.delete_button = QPushButton(f"Delete {count:,} forever")
         self.delete_button.setProperty("variant", "danger")
         self.delete_button.setAutoDefault(False)
-        self.delete_button.clicked.connect(lambda: self._choose(CHOICE_ALL))
+        self.delete_button.clicked.connect(self.accept)
         row.addWidget(self.delete_button)
         self.cancel_button.setDefault(True)
         self.cancel_button.setFocus()
         layout.addLayout(row)
-
-    def _choose(self, choice: int) -> None:
-        self.choice = choice
-        self.accept()
 
 
 class FoundVideosDialog(QDialog):
@@ -472,13 +456,9 @@ class RemovedPage(QWidget):
         if not ids:
             return
         size = group.bytes if group is not None else view.bytes
-        coverage = self.result.coverage.get(group.ref if group is not None else "")
-        dialog = DeleteForeverDialog(len(ids), size, coverage, recycle=recycle_bin_here(view.folder), parent=self)
-        if ask(dialog) != QDialog.DialogCode.Accepted or dialog.choice == CHOICE_CANCEL:
+        dialog = DeleteForeverDialog(len(ids), size, recycle=recycle_bin_here(view.folder), parent=self)
+        if ask(dialog) != QDialog.DialogCode.Accepted:
             return
-        if dialog.choice == CHOICE_BUT_ONLY and coverage is not None:
-            only = set(coverage.only_copy)
-            ids = tuple(file_id for file_id in ids if file_id not in only)
         # Always by file id: exactly the files the question was asked about,
         # never whatever the group has become since the page was drawn.
         self._send(RemovedRequest(DELETE, ids=ids))

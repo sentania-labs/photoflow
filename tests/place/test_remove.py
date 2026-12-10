@@ -27,12 +27,10 @@ from photoflow.catalog import (
     Catalog,
     calculate_hash,
 )
-from photoflow.cloud_coverage import CloudCoverage
 from photoflow.consolidate import set_aside_root
 from photoflow.exit_codes import RunStatus
 from photoflow.place import PLACED_RESTORED, PLACED_SET_ASIDE, CopyFailed
 from photoflow.remove import (
-    coverage_of,
     delete_forever,
     reconcile,
     remove_files,
@@ -443,31 +441,6 @@ def test_a_removed_photo_is_never_downloaded_placed_or_repaired_again(config, ca
     assert in_library(config) == [] and staging_files(config) == []
     assert photo.id not in {item.file_id for item in build_browser(config, catalog).items}
 
-
-# ----------------------------------------------------------------------
-# What a deletion would cost
-# ----------------------------------------------------------------------
-
-
-def test_coverage_tells_an_extra_copy_from_an_only_copy(config, catalog, monkeypatch) -> None:
-    first, second = duplicate_pair(config, catalog)
-    consolidate(config, catalog, f"d{first.sha256[:12]}", first.id)
-    stage(config, catalog, {"L": distinct(9)})
-    dates(config, catalog)
-    place(config, catalog)
-    lone = copies(catalog)[("L", "original")]
-    remove(config, catalog, [lone.id])
-
-    # Both came from the offline fake account, whose listing is fresh: iCloud holds them.
-    assert coverage_of(config, catalog, [second.id, lone.id]).in_icloud == (second.id, lone.id)
-
-    # With no iCloud check to lean on, the extra copy has its kept copy and the other has nothing.
-    monkeypatch.setattr("photoflow.cloud_coverage.build_cloud_coverage", lambda *args, **kwargs: CloudCoverage({}, {}, {}))
-    coverage = coverage_of(config, catalog, [second.id, lone.id])
-
-    assert coverage.elsewhere == (second.id,)
-    assert coverage.only_copy == (lone.id,)
-    assert coverage.in_icloud == ()
 
 
 # ----------------------------------------------------------------------

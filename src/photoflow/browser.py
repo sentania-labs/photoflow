@@ -272,6 +272,8 @@ class BrowserItem:
     #: Slice 13: the file's kind (the owner's word, else the pass's
     #: judgement of the current bytes); None when not judged.
     kind: str | None = None
+    #: The kind is a low-confidence judgement the owner has not confirmed.
+    kind_guess: bool = False
     #: Slice 12: the current decision is the owner's correction.
     corrected: bool = False
     #: Slice 14: the hold's reason while the file is held; the candidate
@@ -810,6 +812,7 @@ def item_from_row(
         variant_keeper=row.variant_keeper,
         corrected=row.corrected,
         kind=row.kind,
+        kind_guess=row.kind_guess,
         review_reason=row.review_reason,
         candidates_json=row.candidates_json,
         set_aside=row.set_aside,

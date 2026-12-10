@@ -792,6 +792,9 @@ class BrowserRow:
     #: word when there is one, else the judgement made from the current
     #: bytes; None when the file has not been judged.
     kind: str | None = None
+    #: The kind is the rules' low-confidence judgement and the owner has not
+    #: confirmed it. Never true for an unknown kind, which claims nothing.
+    kind_guess: bool = False
     #: Slice 14: the hold's reason when the file is held (`place.HOLD_REASONS`),
     #: for the Browser's reason filter; None otherwise.
     review_reason: str | None = None
@@ -5167,6 +5170,8 @@ class Catalog:
                    (vg.keeper_sha256 = files.sha256) AS variant_keeper,
                    (d.source = ?) AS corrected,
                    COALESCE(c.owner_kind, CASE WHEN c.sha256 = files.sha256 THEN c.kind END) AS kind,
+                   (c.owner_kind IS NULL AND c.sha256 = files.sha256
+                    AND c.confidence = 'low' AND c.kind <> 'unknown') AS kind_guess,
                    CASE WHEN nr.resolved_date IS NULL THEN nr.reason END AS review_reason,
                    CASE WHEN nr.resolved_date IS NULL THEN nr.candidates_json END AS review_candidates,
                    d.candidates_json AS decision_candidates,
@@ -5231,6 +5236,7 @@ class Catalog:
                 variant_keeper=bool(row["variant_keeper"]),
                 corrected=bool(row["corrected"]),
                 kind=str(row["kind"]) if row["kind"] is not None else None,
+                kind_guess=bool(row["kind_guess"]),
                 review_reason=(
                     str(row["review_reason"])
                     if row["review_reason"] is not None and bool(row["held"]) and not bool(row["placed"])
@@ -6716,6 +6722,25 @@ class Catalog:
             """,
             (sha256, REMOVAL_REMOVED, REMOVAL_DELETED, REMOVAL_GONE, exclude_file_id if exclude_file_id is not None else -1),
         ).fetchone()
+        if row is None:
+            # The extra copy of a look-alike group, deleted for good (or
+            # emptied out of Removed by hand): the owner chose another
+            # version to keep, and that choice outlives the file. Bytes the
+            # kept copy also holds are not counted, so losing the keeper
+            # still lets another source bring the picture back.
+            row = self.conn.execute(
+                """
+                SELECT files.id, files.account, files.asset_id, files.role, files.dest_path,
+                       files.sha256, files.byte_size
+                FROM consolidation_members AS m
+                JOIN consolidations AS c ON c.id = m.consolidation_id AND c.undone_at IS NULL
+                JOIN files ON files.id = m.file_id AND files.sha256 = m.sha256
+                WHERE m.sha256 = ? AND m.state = ? AND files.id <> ?
+                  AND m.sha256 <> COALESCE((SELECT k.sha256 FROM files AS k WHERE k.id = c.keeper_file_id), '')
+                ORDER BY m.id LIMIT 1
+                """,
+                (sha256, CONSOLIDATION_GONE, exclude_file_id if exclude_file_id is not None else -1),
+            ).fetchone()
         return _copy_record(row) if row else None
 
     def consolidation_member_for_file(self, file_id: int) -> ConsolidationMemberRow | None:

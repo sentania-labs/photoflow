@@ -41,7 +41,7 @@ from photoflow.gui.library_model import (
     VideosResult,
 )
 from photoflow.gui.tabs import removed as removed_ui
-from photoflow.remove import Coverage, RemovedGroup, RemovedView
+from photoflow.remove import RemovedGroup, RemovedView
 from test_home_plain import NOW
 from test_qt_layer import _browser_index, _dashboard, _finished, _window_collecting_jobs, qapp  # noqa: F401
 from test_settings import _delete_windows_after_each_test, _sample_config, _window  # noqa: F401
@@ -78,12 +78,12 @@ def last(submitted, kind: str) -> Job:
     return next(job for job in reversed(submitted) if job.kind == kind)
 
 
-def removed_result(*groups: RemovedGroup, coverage=None, **extra) -> RemovedResult:
+def removed_result(*groups: RemovedGroup, **extra) -> RemovedResult:
     view = RemovedView(
         groups=tuple(groups), files=sum(len(g.file_ids) for g in groups), bytes=sum(g.bytes for g in groups),
         folder="C:/Pictures/Library/set-aside",
     )
-    return RemovedResult(view=view, coverage=coverage or {}, **extra)
+    return RemovedResult(view=view, **extra)
 
 
 def group(ref_id: int, ids: tuple[int, ...], label: str = "3 photos: Screenshots, 2025", kind: str = "removal") -> RemovedGroup:
@@ -158,7 +158,7 @@ def test_a_large_or_notable_removal_asks_first_and_cancel_removes_nothing(qapp, 
     try:
         index = placed_index(tmp_path, 30)
         album = AlbumRow(id=7, name="Lake trip", kind=ALBUM_KIND_USER, created_at="2026-01-01T00:00:00+00:00")
-        items = (replace(index.items[0], albums=((7, "Lake trip"),)), replace(index.items[1], confidence="low"), *index.items[2:])
+        items = (replace(index.items[0], albums=((7, "Lake trip"),)), replace(index.items[1], kind_guess=True, confidence="high"), *index.items[2:])
         index = replace(index, items=items, albums=(album,), filter=BrowserFilter(kind="screenshot", year="2026"))
         tab.filter = index.filter
         tab.render(index, start_pass=False)
@@ -201,7 +201,7 @@ def test_the_words_for_a_removal() -> None:
     assert library_model.removed_words(removed_result(action=RESTORE, done=3, gone=1)) == (
         "3 photos put back. 1 file was no longer in the Removed folder."
     )
-    assert library_model.removed_words(removed_result(action=DELETE, done=2, recycled=2)) == "2 photos deleted. They are in the Recycle Bin."
+    assert library_model.removed_words(removed_result(action=DELETE, done=2, recycled=2)) == "2 photos deleted."
     assert library_model.size_words(340 * 1024) == "340 KB" and library_model.size_words(int(1.25 * 1024**3)) == "1.2 GB"
 
 
@@ -258,11 +258,10 @@ def test_the_removed_entry_lists_each_removal_with_put_back_and_delete(qapp, tmp
         window.close()
 
 
-def test_delete_forever_names_the_only_copies_defaults_to_cancel_and_can_spare_them(qapp, tmp_path, monkeypatch) -> None:
+def test_delete_forever_asks_once_and_defaults_to_cancel(qapp, tmp_path, monkeypatch) -> None:
     window, submitted, tab = browser(qapp)
     try:
-        coverage = {"r4": Coverage(in_icloud=(1,), elsewhere=(2,), only_copy=(3,)), "": Coverage(in_icloud=(1,), elsewhere=(2,), only_copy=(3,))}
-        open_removed(qapp, tmp_path, submitted, tab, removed_result(group(4, (1, 2, 3)), coverage=coverage), count=3)
+        open_removed(qapp, tmp_path, submitted, tab, removed_result(group(4, (1, 2, 3))), count=3)
         page = tab.removed_page
         before = sum(1 for job in submitted if job.kind == JobKind.REMOVED_ACTION)
 
@@ -271,17 +270,13 @@ def test_delete_forever_names_the_only_copies_defaults_to_cancel_and_can_spare_t
         [dialog] = asked
         assert dialog.title.text() == "Delete 3 photos forever? (2.9 MB)"
         body = dialog.body.text()
-        assert body.startswith("1 of these exists nowhere else that PhotoFlow knows of. Deleting it deletes the only copy.")
-        assert "1 is still in iCloud." in body and "1 has another copy" in body and "PhotoFlow will not download them again." in body
+        assert "PhotoFlow will not download them again." in body
+        assert "nowhere else" not in body and "iCloud" not in body and "another copy" not in body
         assert dialog.cancel_button.isDefault() and not dialog.delete_button.isDefault() and not dialog.delete_button.autoDefault()
-        assert dialog.but_only_button.text() == "Delete all but those 1" and dialog.delete_button.text() == "Delete 3 forever"
+        assert dialog.delete_button.text() == "Delete 3 forever"
+        assert [b.text() for b in dialog.findChildren(QPushButton)] == ["Cancel", "Delete 3 forever"]
         assert sum(1 for job in submitted if job.kind == JobKind.REMOVED_ACTION) == before, "Cancel deleted nothing"
 
-        answer(monkeypatch, act=lambda d: d.but_only_button.click())
-        page.findChild(QPushButton, "delete-r4").click()
-        assert last(submitted, JobKind.REMOVED_ACTION).removed == RemovedRequest(DELETE, ids=(1, 2))
-
-        page._busy = False
         answer(monkeypatch, act=lambda d: d.delete_button.click())
         page.empty_button.click()
         assert last(submitted, JobKind.REMOVED_ACTION).removed == RemovedRequest(DELETE, ids=(1, 2, 3))
@@ -289,13 +284,11 @@ def test_delete_forever_names_the_only_copies_defaults_to_cancel_and_can_spare_t
         window.close()
 
 
-def test_the_delete_question_says_recycle_bin_only_where_there_is_one() -> None:
-    title, body, only = library_model.delete_confirmation(2, 2_000_000, Coverage(in_icloud=(1, 2)), recycle=True)
-    assert only == 0 and "Windows Recycle Bin" in body and "cannot be undone" not in body
-    _title, body, _only = library_model.delete_confirmation(2, 2_000_000, Coverage(in_icloud=(1, 2)), recycle=False)
+def test_the_delete_question_mentions_the_recycle_bin_only_where_there_is_one() -> None:
+    _title, body = library_model.delete_confirmation(2, 2_000_000, recycle=True)
+    assert "Recycle Bin when it can" in body and "cannot be undone" not in body
+    _title, body = library_model.delete_confirmation(2, 2_000_000, recycle=False)
     assert "This cannot be undone." in body and "Recycle Bin" not in body
-    _title, body, only = library_model.delete_confirmation(2, 2_000_000, None, recycle=False)
-    assert only == 0 and "could not check where else these exist" in body
 
 
 # ----------------------------------------------------------------------

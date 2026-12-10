@@ -41,10 +41,6 @@ Two steps, and only the second destroys anything.
   catalog remembers the deletion (`library_removed`), so the row leaves
   every list and the photo never comes back from a source. Nothing here
   touches iCloud or a source folder; those stay independent of the library.
-* **The owner is told what is irreplaceable.** `coverage_of` sorts the
-  files into the ones iCloud still holds, the ones another copy in the
-  library or a source folder stands for, and the ones PhotoFlow knows of
-  nowhere else, before he confirms.
 
 One `remove.recorded` audit record carries the removal, its label and every
 file; each move is a `place.item`; `remove.restored` and `remove.deleted`
@@ -56,7 +52,7 @@ from __future__ import annotations
 
 import io
 import os
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -65,14 +61,12 @@ from zoneinfo import ZoneInfo
 
 from photoflow.catalog import (
     CONSOLIDATION_GONE,
-    LIBRARY_SOURCE,
     REMOVAL_DELETED,
     REMOVAL_GONE,
     REMOVAL_REMOVED,
     REMOVAL_RESTORED,
     Catalog,
     CopyRecord,
-    RemovalRow,
     calculate_hash,
 )
 from photoflow.consolidate import (
@@ -104,13 +98,11 @@ __all__ = [
     "VIA_BATCH",
     "VIA_BROWSER",
     "VIA_CLI",
-    "Coverage",
     "DeleteReport",
     "RemoveReport",
     "RemovedGroup",
     "RemovedView",
     "RestoreReport",
-    "coverage_of",
     "delete_forever",
     "reconcile",
     "remove_files",
@@ -196,18 +188,6 @@ class RemovedView:
     files: int
     bytes: int
     folder: str
-
-
-@dataclass(frozen=True)
-class Coverage:
-    """Where else the bytes of some removed files exist, as far as PhotoFlow knows."""
-
-    #: iCloud was checked recently and holds these.
-    in_icloud: tuple[int, ...] = ()
-    #: Another copy in the library, the kept copy of a duplicate group, or a source folder holds these.
-    elsewhere: tuple[int, ...] = ()
-    #: PhotoFlow knows of no other copy: deleting these deletes the only one.
-    only_copy: tuple[int, ...] = ()
 
 
 # ----------------------------------------------------------------------
@@ -787,50 +767,3 @@ def _prune_empty(folder: Path, stop_at: Path) -> None:
         except OSError:
             return
         current = current.parent
-
-
-# ----------------------------------------------------------------------
-# What a deletion would cost
-# ----------------------------------------------------------------------
-
-
-def coverage_of(config, catalog: Catalog, file_ids: Iterable[int]) -> Coverage:
-    """Sort removed files by where else their bytes exist. Reads the catalog only.
-
-    `in_icloud`: a recent complete check of an account found these bytes
-    there (`photoflow.cloud_coverage`). `elsewhere`: another file in the
-    library holds the same bytes, the file is the extra copy of a duplicate
-    group whose kept copy is still in the library, or it came from a source
-    folder (which PhotoFlow never changes). `only_copy`: none of those.
-    """
-    from photoflow.cloud_coverage import DEFAULT_MAX_AGE_DAYS, PRESENT, build_cloud_coverage
-
-    accounts = list(config.account_names()) if hasattr(config, "account_names") else []
-    cloud = (
-        build_cloud_coverage(catalog, accounts, max_age_days=getattr(config, "coverage_max_age_days", DEFAULT_MAX_AGE_DAYS))
-        if accounts
-        else None
-    )
-    local = set(config.local_source_names()) if hasattr(config, "local_source_names") else set()
-    in_icloud: list[int] = []
-    elsewhere: list[int] = []
-    only: list[int] = []
-    for file_id in dict.fromkeys(int(i) for i in file_ids):
-        copy = catalog.copy_by_id(file_id)
-        if copy is None:
-            continue
-        if cloud is not None and cloud.verdict(copy.sha256).status == PRESENT:
-            in_icloud.append(file_id)
-            continue
-        twin = any(other.id != copy.id and catalog.is_placed(other) for other in catalog.copies_of(copy.sha256))
-        kept = False
-        member = catalog.consolidation_member_for_file(file_id)
-        if member is not None:
-            row = catalog.consolidation(member.consolidation_id)
-            keeper = catalog.copy_by_id(row.keeper_file_id) if row is not None else None
-            kept = keeper is not None and catalog.is_placed(keeper)
-        if twin or kept or (copy.account in local and copy.account != LIBRARY_SOURCE):
-            elsewhere.append(file_id)
-        else:
-            only.append(file_id)
-    return Coverage(in_icloud=tuple(in_icloud), elsewhere=tuple(elsewhere), only_copy=tuple(only))

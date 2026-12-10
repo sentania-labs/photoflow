@@ -8,10 +8,10 @@ screens is worded here, so the wording can be tested without a window.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 
-from photoflow.remove import Coverage, RemovedGroup, RemovedView
+from photoflow.remove import RemovedGroup, RemovedView
 
 __all__ = [
     "CONFIRM_OVER",
@@ -78,11 +78,9 @@ class RemovedRequest:
 
 @dataclass(frozen=True)
 class RemovedResult:
-    """What the worker answers: Removed as it now stands, what each group would cost to delete, and how the click went."""
+    """What the worker answers: Removed as it now stands, and how the click went."""
 
     view: RemovedView
-    #: `group ref -> Coverage`, and `""` for everything in Removed together.
-    coverage: dict[str, Coverage] = field(default_factory=dict)
     action: str | None = None
     done: int = 0
     #: Files that could not be acted on, with the reason for each.
@@ -213,8 +211,7 @@ def removed_words(result: RemovedResult) -> str:
         gone = f" {count_words(result.gone, 'file was', 'files were')} no longer in the Removed folder." if result.gone else ""
         return f"{count_words(result.done, 'photo', 'photos')} put back.{gone}{tail}"
     if result.action == DELETE:
-        where = " They are in the Recycle Bin." if result.recycled and result.recycled == result.done else ""
-        return f"{count_words(result.done, 'photo', 'photos')} deleted.{where}{tail}"
+        return f"{count_words(result.done, 'photo', 'photos')} deleted.{tail}"
     if result.action == DISMISS:
         return "PhotoFlow will not suggest those again."
     return ""
@@ -243,37 +240,15 @@ def group_when(group: RemovedGroup, timezone: str | None = None) -> str:
     return f"Removed {day}" if group.kind == "removal" else f"Extra copies, removed {day}"
 
 
-def delete_confirmation(n: int, size: int, coverage: Coverage | None, *, recycle: bool) -> tuple[str, str, int]:
-    """The delete-forever question as `(title, body, only copies)`.
-
-    The body says first what cannot be got back: the files PhotoFlow knows
-    of nowhere else. `only copies` is how many those are, so the dialog can
-    offer to delete everything but them.
-    """
-    only = len(coverage.only_copy) if coverage is not None else 0
-    cloud = len(coverage.in_icloud) if coverage is not None else 0
-    other = len(coverage.elsewhere) if coverage is not None else 0
-    lines = []
-    if only:
-        lines.append(
-            f"{count_words(only, 'of these exists', 'of these exist')} nowhere else that PhotoFlow knows of. "
-            f"Deleting {'it' if only == 1 else 'them'} deletes the only copy."
-        )
-    if cloud:
-        lines.append(f"{count_words(cloud, 'is', 'are')} still in iCloud.")
-    if other:
-        lines.append(f"{count_words(other, 'has', 'have')} another copy in your photos or in a folder you added.")
-    if coverage is None:
-        lines.append("PhotoFlow could not check where else these exist.")
-    lines.append(
-        "They go to the Windows Recycle Bin, where you can still get them back until it is emptied. "
-        "A file too big for the Recycle Bin is deleted outright."
+def delete_confirmation(n: int, size: int, *, recycle: bool) -> tuple[str, str]:
+    """The delete-forever question as `(title, body)`: emptying a bin, asked once."""
+    how = (
+        "Windows keeps them in its Recycle Bin when it can."
         if recycle
         else "This cannot be undone."
     )
-    lines.append("PhotoFlow will not download them again.")
     title = f"Delete {count_words(n, 'photo', 'photos')} forever? ({size_words(size)})"
-    return (title, "\n\n".join(lines), only)
+    return (title, f"{how}\n\nPhotoFlow will not download them again.")
 
 
 def duplicates_heading(exact_groups: int, exact_extra: int, lookalike_groups: int, reclaim: int) -> str:

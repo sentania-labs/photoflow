@@ -2075,13 +2075,10 @@ class RunEngine:
 
 
 def _removed_result(config, catalog, **extra) -> library_model.RemovedResult:
-    """Removed as it stands, with what deleting each group (and all of it) would cost."""
+    """Removed as it stands."""
     from photoflow import remove
 
-    view = remove.removed_view(config, catalog)
-    coverage = {group.ref: remove.coverage_of(config, catalog, group.file_ids) for group in view.groups}
-    coverage[""] = remove.coverage_of(config, catalog, [i for group in view.groups for i in group.file_ids])
-    return library_model.RemovedResult(view=view, coverage=coverage, **extra)
+    return library_model.RemovedResult(view=remove.removed_view(config, catalog), **extra)
 
 
 def _removed_action(config, catalog, sink, request, stream):

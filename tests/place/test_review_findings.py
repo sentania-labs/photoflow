@@ -187,3 +187,30 @@ def test_a_removed_look_alike_does_not_hold_the_rest_of_its_group_up(config, cat
     status, _, _ = consolidate(config, catalog, look.ref, look.keeper_id)
     assert status is RunStatus.OK
     assert catalog.is_set_aside(catalog.copy_by_id(b.id)) and catalog.is_placed(catalog.copy_by_id(a.id))
+
+
+def test_a_look_alike_deleted_for_good_is_not_filed_again_from_another_source(config, catalog):
+    keeper, small_one, small_two, group_id = lookalike_setup(config, catalog)
+    stage(config, catalog, {"S": Path(small_one.path).read_bytes()}, filenames={"S": "IMG_S.JPG"}, account="secondary")
+    dates(config, catalog, account="secondary")
+    waiting = copies(catalog, "secondary")[("S", "original")]
+    catalog.mark_duplicate(waiting.id, sha256=waiting.sha256, duplicate_of=small_one.id, library_path=small_one.path)
+    status, _, _ = consolidate(config, catalog, f"v{group_id}", keeper.id)
+    assert status is RunStatus.OK
+    aside = [c.id for c in (catalog.copy_by_id(small_one.id), catalog.copy_by_id(small_two.id)) if catalog.is_set_aside(c)]
+    assert small_one.id in aside
+    report = delete_forever(config, file_ids=aside, catalog=catalog, sink=RecordingSink(), stream=io.StringIO())
+    assert sorted(report.deleted) == sorted(aside)
+
+    placed, _sink, _ = place(config, catalog, account="secondary")
+
+    assert placed.released == 0
+    assert not catalog.is_placed(catalog.copy_by_id(waiting.id)), "the version the owner deleted is back in the library"
+
+
+def test_bytes_the_kept_copy_also_holds_are_not_called_removed_when_an_exact_extra_is_deleted(config, catalog):
+    first, second = duplicate_pair(config, catalog)
+    consolidate(config, catalog, f"d{first.sha256[:12]}", first.id)
+    delete_forever(config, file_ids=[second.id], catalog=catalog, sink=RecordingSink(), stream=io.StringIO())
+
+    assert catalog.owner_removed_copy_of(first.sha256, exclude_file_id=first.id) is None

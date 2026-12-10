@@ -329,9 +329,9 @@ The owner may remove files from the managed library: one photo, a selection, or 
 **Delete for good is a separate, explicit act by the owner.**
 
 - Only files already in Removed can be deleted. PhotoFlow never deletes a file from the library in one step, and nothing in Removed expires: no background or scheduled operation deletes anything.
-- Before the owner confirms, PhotoFlow says which of the files exist nowhere else that it knows of (not in iCloud by a recent complete check, no other copy in the library, not from a source folder), and offers to delete everything but those. The default answer is not to delete.
+- Removed is PhotoFlow's own recycle bin, and deleting from it is emptying that bin: the owner is asked once, and the default answer is not to delete. PhotoFlow does not sort the files by whether another copy exists; the owner decided that when he removed them.
 - Each file is checked before it is deleted: it must be inside the Removed folder, a plain file, and still the bytes the catalog recorded. Anything else is left alone and reported.
-- On Windows the file goes to the Recycle Bin where the drive has one; elsewhere it is deleted.
+- On Windows the file goes to the Recycle Bin when the drive has one and Windows accepts it; otherwise it is deleted outright.
 - The catalog remembers the deletion (the hash stays), so the photo is not downloaded or imported again.
 - Deleting from the managed library never deletes anything in iCloud or in a source folder (section 2.1).
 

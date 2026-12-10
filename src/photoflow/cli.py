@@ -2432,16 +2432,7 @@ def run_removed_command(
         if action == "delete":
             if not yes:
                 ids = remove._resolve(index, file_ids=file_ids, group=group, everything=everything)
-                coverage = remove.coverage_of(config, index, ids)
-                print(
-                    f"would delete {len(ids)} file(s) for good: {len(coverage.in_icloud)} still in iCloud, "
-                    f"{len(coverage.elsewhere)} with another copy, {len(coverage.only_copy)} that exist nowhere else "
-                    "PhotoFlow knows of",
-                    file=stream,
-                )
-                for file_id in coverage.only_copy:
-                    copy = index.copy_by_id(file_id)
-                    print(f"  only copy: file {file_id}: {copy.path if copy is not None else ''}", file=stream)
+                print(f"would delete {len(ids)} file(s) for good", file=stream)
                 print("nothing was deleted; run it again with --yes to delete", file=stream)
                 return RunStatus.OK
             deleted = remove.delete_forever(
