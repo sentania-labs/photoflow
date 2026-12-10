@@ -89,6 +89,7 @@ HOLDS: dict[str, frozenset[str]] = {
     JobKind.MISMATCH_ACTION: frozenset({LIBRARY}),
     JobKind.REMOVED_ACTION: frozenset({LIBRARY}),
     JobKind.VIDEOS_ACTION: frozenset({LIBRARY}),
+    JobKind.LAYOUT_ACTION: frozenset({LIBRARY}),
     # The photo book is copied out of the folders, so it holds them too.
     JobKind.EXPORT: frozenset({PHOTO_BOOK, LIBRARY}),
     JobKind.EXPORT_EXCLUSION: frozenset({PHOTO_BOOK}),
@@ -221,6 +222,7 @@ FOREGROUND_WORDS = {
     JobKind.MISMATCH_ACTION: "Updating photos",
     JobKind.REMOVED_ACTION: "Updating photos",
     JobKind.VIDEOS_ACTION: "Moving videos",
+    JobKind.LAYOUT_ACTION: "Reorganizing your folders",
     JobKind.INDEX_FORGET: "Updating photos",
     JobKind.AI_ACTION: "Asking the AI service",
     JobKind.PEOPLE_ACTION: "Updating people",

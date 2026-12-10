@@ -68,7 +68,7 @@ from zoneinfo import ZoneInfo
 from photoflow.catalog import DATE_SOURCE_OWNER, Catalog, CopyRecord, CorrectionRow, DateRow
 from photoflow.exit_codes import RunStatus
 from photoflow.icloud.ports import AuditSink
-from photoflow.naming import DEFAULT_NAME_FORMAT
+from photoflow.naming import DEFAULT_FOLDER_LAYOUT, DEFAULT_NAME_FORMAT
 from photoflow.metadata import (
     AGREE,
     CONFIDENCE_HIGH,
@@ -79,6 +79,7 @@ from photoflow.metadata import (
 from photoflow.place import (
     OUTCOME_PLACED,
     PlaceReport,
+    folder_tracks_date,
     name_tracks_date,
     placed_under,
     recover_open_moves,
@@ -242,7 +243,10 @@ def undo_correction(
     return RunStatus.INCOMPLETE if report.failed else RunStatus.OK
 
 
-def is_settled(catalog: Catalog, copy: CopyRecord, *, zone, name_format: str = DEFAULT_NAME_FORMAT) -> bool:
+def is_settled(
+    catalog: Catalog, copy: CopyRecord, *, zone, name_format: str = DEFAULT_NAME_FORMAT,
+    folder_layout: str = DEFAULT_FOLDER_LAYOUT,
+) -> bool:
     """Whether a placed file's folder agrees with its current decision and no move of it is open.
 
     A correction or an undo is done for a file once its decision is
@@ -268,7 +272,7 @@ def is_settled(catalog: Catalog, copy: CopyRecord, *, zone, name_format: str = D
     if chosen is None or current is None:
         return True
     try:
-        return year_month(chosen, zone) == year_month(current, zone) and not name_tracks_date(
+        return not folder_tracks_date(folder_layout, current, chosen, zone) and not name_tracks_date(
             name_format, current, chosen, zone
         )
     except ValueError:
@@ -300,7 +304,10 @@ def settle(
     # Judged by this file alone: the recovery walks the whole account, and
     # another file's failed move is that file's to report.
     name_format = getattr(config, "name_format", DEFAULT_NAME_FORMAT)
-    if now is not None and not is_settled(catalog, now, zone=zone, name_format=name_format):
+    if now is not None and not is_settled(
+        catalog, now, zone=zone, name_format=name_format,
+        folder_layout=getattr(config, "folder_layout", DEFAULT_FOLDER_LAYOUT),
+    ):
         print(f"{copy.account}: file {file_id}: the move did not finish; it is at {where} and the next run retries", file=stream)
         return RunStatus.INCOMPLETE
     print(f"{copy.account}: file {file_id} moved to {where}", file=stream)
@@ -453,6 +460,7 @@ def _move_members(
             replace_corrected(
                 account, library_root=config.library_root, zone=zone, catalog=catalog, sink=sink,
                 report=report, only=frozenset(ids), name_format=getattr(config, "name_format", DEFAULT_NAME_FORMAT),
+                folder_layout=getattr(config, "folder_layout", DEFAULT_FOLDER_LAYOUT),
                 still_open={row.file_id for row in catalog.open_placements(account)},
                 videos_root=getattr(config, "videos_root", None),
             )
@@ -466,6 +474,7 @@ def _recover(account: str, *, config, zone, catalog: Catalog, sink: AuditSink, r
         account, library_root=config.library_root, zone=zone, catalog=catalog, sink=sink, report=report,
         still_open={row.file_id for row in catalog.open_placements(account)},
         name_format=getattr(config, "name_format", DEFAULT_NAME_FORMAT),
+        folder_layout=getattr(config, "folder_layout", DEFAULT_FOLDER_LAYOUT),
         videos_root=getattr(config, "videos_root", None),
     )
 

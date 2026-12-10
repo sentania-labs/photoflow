@@ -221,6 +221,13 @@ class JobKind:
     #: ask for, puts some back, or marks Home's notice read.
     VIDEOS_STATE = "videos-state"
     VIDEOS_ACTION = "videos-action"
+    #: The folder layout and file names (`photoflow.reorganize`).
+    #: `LAYOUT_STATE` answers what a layout would move, what is still owed
+    #: and which earlier layouts there are (`Job.layout`, a `LayoutRequest`
+    #: with no action): a query. `LAYOUT_ACTION` reorganizes the library to
+    #: follow the saved settings; it stops after the file it is on.
+    LAYOUT_STATE = "layout-state"
+    LAYOUT_ACTION = "layout-action"
 
     ALL = frozenset(
         {
@@ -229,7 +236,7 @@ class JobKind:
             PEOPLE, PEOPLE_ACTION,
             INDEX, INDEX_FORGET, SUGGEST_LIST, SUGGEST_ACTION, COMPARE_READ, COMPARE_ACTION, EXPORT, EXPORT_STATE,
             EXPORT_EXCLUSION, MISMATCH_LIST, MISMATCH_ACTION,
-            REMOVED_LIST, REMOVED_ACTION, VIDEOS_STATE, VIDEOS_ACTION,
+            REMOVED_LIST, REMOVED_ACTION, VIDEOS_STATE, VIDEOS_ACTION, LAYOUT_STATE, LAYOUT_ACTION,
         }
     )
     #: The two consolidation actions from the inspector.
@@ -251,7 +258,7 @@ class JobKind:
     QUERIES = frozenset(
         {
             DASHBOARD, BROWSER, INSPECT, AI_STATUS, PEOPLE, SUGGEST_LIST, COMPARE_READ, EXPORT_STATE, MISMATCH_LIST,
-            REMOVED_LIST, VIDEOS_STATE,
+            REMOVED_LIST, VIDEOS_STATE, LAYOUT_STATE,
         }
     )
 
@@ -263,7 +270,7 @@ class JobKind:
 
     #: The kinds that honour a cooperative stop (`RunEngine.request_stop`): they stop after the
     #: file they are on, never in the middle of one.
-    STOPPABLE = frozenset({SYNC, DOWNLOAD, IMPORT_LOCAL, EXPORT})
+    STOPPABLE = frozenset({SYNC, DOWNLOAD, IMPORT_LOCAL, EXPORT, LAYOUT_ACTION})
 
     #: The kinds whose work is a pass over the library that looks for a stop
     #: request between files (thumbnails, the semantic index, a verify, a
@@ -284,7 +291,7 @@ class JobKind:
     #: are being moved or rewritten (a `VERIFY` only with repair), so it
     #: opens no original until the job ends.
     GETTING = frozenset({SYNC, DOWNLOAD, IMPORT_LOCAL})
-    MOVING = REVIEW | CONSOLIDATION | frozenset({BATCH, LOCAL_REPAIR, MISMATCH_ACTION, REMOVED_ACTION, VIDEOS_ACTION})
+    MOVING = REVIEW | CONSOLIDATION | frozenset({BATCH, LOCAL_REPAIR, MISMATCH_ACTION, REMOVED_ACTION, VIDEOS_ACTION, LAYOUT_ACTION})
 
     #: What finishing a job of this kind does not do: trigger a refresh of
     #: the catalog-reading tabs, or write a line in the activity log. (Which
@@ -359,6 +366,8 @@ class Job:
     removed: object = None
     #: `VIDEOS_STATE` and `VIDEOS_ACTION`: the `photoflow.gui.library_model.VideosRequest`.
     videos: object = None
+    #: `LAYOUT_STATE` and `LAYOUT_ACTION`: the `photoflow.gui.library_model.LayoutRequest`.
+    layout: object = None
     stop: object = field(default_factory=threading.Event, compare=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -402,6 +411,10 @@ class Job:
             raise ValueError(f"{self.kind} needs a videos request")
         if self.videos is not None and self.kind not in (JobKind.VIDEOS_STATE, JobKind.VIDEOS_ACTION):
             raise ValueError(f"{self.kind} takes no videos request")
+        if self.kind in (JobKind.LAYOUT_STATE, JobKind.LAYOUT_ACTION) and self.layout is None:
+            raise ValueError(f"{self.kind} needs a layout request")
+        if self.layout is not None and self.kind not in (JobKind.LAYOUT_STATE, JobKind.LAYOUT_ACTION):
+            raise ValueError(f"{self.kind} takes no layout request")
         if self.kind == JobKind.BATCH and self.batch is None:
             raise ValueError(f"{self.kind} needs a batch request")
         if self.batch is not None and self.kind != JobKind.BATCH:
@@ -501,6 +514,10 @@ class Job:
             return "read videos"
         if self.kind == JobKind.VIDEOS_ACTION:
             return getattr(self.videos, "text", "videos action")
+        if self.kind == JobKind.LAYOUT_STATE:
+            return "read folder layout"
+        if self.kind == JobKind.LAYOUT_ACTION:
+            return getattr(self.layout, "text", "layout action")
         if self.kind == JobKind.COMPARE_READ:
             return "read comparisons"
         if self.kind == JobKind.EXPORT_STATE:
@@ -1840,6 +1857,16 @@ class RunEngine:
             return JobResult(job=job, status=status, exit_code=exit_code_for(status),
                              message=library_model.videos_result_words(payload), payload=payload)
 
+        if job.kind == JobKind.LAYOUT_STATE:
+            return JobResult(job=job, status=RunStatus.OK, exit_code=ExitCode.OK,
+                             payload=_layout_state(self._config, components.index, job.layout))
+
+        if job.kind == JobKind.LAYOUT_ACTION:
+            payload, status = _layout_action(self._config, components.index, components.sink, stream)
+            stream.flush()
+            return JobResult(job=job, status=status, exit_code=exit_code_for(status),
+                             message=library_model.layout_result_words(payload), payload=payload)
+
         if job.kind == JobKind.COMPARE_ACTION:
             # Slice 21: one `photoflow compare` action through the console's
             # own function, on this catalog connection. `run` contacts each
@@ -2145,6 +2172,66 @@ def _videos_state(config, catalog, request) -> library_model.VideosResult:
         to_videos=plan.to_videos, to_photos=plan.to_photos, bytes=plan.bytes, free=plan.free,
         available=plan.available, fits=plan.fits, clips_staying=plan.clips_staying, in_place=plan.in_place,
         found=tuple(found),
+    )
+
+
+def _layout_facts(config, catalog) -> dict:
+    """What every layout answer carries: the reorganize still owed and the earlier layouts."""
+    from photoflow import reorganize
+
+    owed = catalog.open_layout_change()
+    return dict(
+        owed=owed is not None,
+        owed_moved=owed.moved if owed is not None else 0,
+        owed_from=(owed.prev_folder_layout, owed.prev_name_format) if owed is not None else ("", ""),
+        earlier=tuple((e.folder_layout, e.name_format, e.until) for e in reorganize.earlier_layouts(config, catalog)),
+    )
+
+
+def _short_samples(config, samples) -> tuple[tuple[str, str], ...]:
+    """Up to two before and after pairs, as paths under the photos or videos folder."""
+    roots = [Path(r) for r in (config.library_root, getattr(config, "videos_root", None)) if r is not None]
+
+    def short(path) -> str:
+        for root in roots:
+            with contextlib.suppress(ValueError):
+                return str(Path(path).relative_to(root))
+        return str(path)
+
+    return tuple((short(before), short(after)) for before, after in list(samples)[:2])
+
+
+def _layout_state(config, catalog, request) -> library_model.LayoutResult:
+    """What applying `request`'s layout and name format would move. Reads only; nothing is saved or moved."""
+    from photoflow import reorganize
+
+    layout = request.folder_layout or config.folder_layout
+    names = request.name_format or config.name_format
+    facts = _layout_facts(config, catalog)
+    if request.folder_layout is None and request.name_format is None:
+        return library_model.LayoutResult(folder_layout=layout, name_format=names, **facts)
+    plan = reorganize.plan_moves(config, catalog, folder_layout=layout, name_format=names)
+    return library_model.LayoutResult(
+        folder_layout=layout, name_format=names, planned=True, photos=plan.photos, videos=plan.videos,
+        in_place=plan.in_place, available=plan.available, samples=_short_samples(config, plan.samples()), **facts,
+    )
+
+
+def _layout_action(config, catalog, sink, stream):
+    """Reorganize the library to follow the saved settings: the folder scan first, then the moves."""
+    from photoflow import reorganize
+    from photoflow.library_scan import run_library_scan
+
+    run_library_scan(config, sink=sink, catalog=catalog, stream=None)
+    reorganize.note_config(config, catalog, sink, via="gui")
+    report = reorganize.reorganize(config, catalog=catalog, sink=sink, stream=stream, via="gui")
+    return (
+        library_model.LayoutResult(
+            action=library_model.APPLY, folder_layout=config.folder_layout, name_format=config.name_format,
+            moved=report.moved, failed=report.failed, stopped=report.stopped,
+            folders_left=tuple(report.folders_left), message=report.message, **_layout_facts(config, catalog),
+        ),
+        report.status,
     )
 
 

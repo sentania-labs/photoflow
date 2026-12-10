@@ -21,6 +21,7 @@ from __future__ import annotations
 from datetime import datetime
 from html import escape
 from zoneinfo import ZoneInfo
+import contextlib
 from pathlib import PurePath
 
 from photoflow.dashboard import format_bytes
@@ -486,7 +487,8 @@ class InspectorPane(QFrame):
         """The file whose facts the pane shows, as against the one it was asked for."""
         return None if self.facts is None else self.facts.file_id
 
-    def show_facts(self, facts: InspectorFacts | None, file_id: int | None = None, timezone: str = "UTC") -> None:
+    def show_facts(self, facts: InspectorFacts | None, file_id: int | None = None, timezone: str = "UTC",
+                   roots: tuple = ()) -> None:
         """Render one file's facts. None means the catalog no longer has the file."""
         if facts is None:
             self.facts = None
@@ -519,7 +521,15 @@ class InspectorPane(QFrame):
             folder = year_month(facts.chosen, ZoneInfo(timezone)) if facts.chosen else None
         except ValueError:
             folder = None
-        where = (f"Your folders / {folder[0]} / {folder[1]}" if facts.placed and folder else
+        # The folders the file is really in, under the photos or videos folder (`roots`), whatever the layout.
+        inside = None
+        if facts.placed and facts.library_path:
+            for root in roots:
+                with contextlib.suppress(ValueError):
+                    inside = PurePath(facts.library_path).parent.relative_to(PurePath(str(root))).parts
+                    break
+        where = ("Your folders / " + " / ".join(inside) if inside else
+                 f"Your folders / {folder[0]} / {folder[1]}" if facts.placed and folder else
                  "Your folders" if facts.placed else "Waiting to be put in folders")
         size = format_bytes(facts.byte_size) if facts.byte_size is not None else "Size unknown"
         suffix = PurePath(facts.name).suffix.lstrip(".").upper() or "Photo"

@@ -102,7 +102,7 @@ def test_move_with_verify_dest_exists_mismatch(tmp_path: Path):
 
 def test_a_fresh_catalog_is_the_current_schema(tmp_path: Path) -> None:
     with Catalog(tmp_path / "catalog.sqlite") as catalog:
-        assert catalog.schema_version == SCHEMA_VERSION == 28
+        assert catalog.schema_version == SCHEMA_VERSION == 29
     assert not (tmp_path / "catalog.sqlite.bak-v1").exists()
 
 

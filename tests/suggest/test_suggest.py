@@ -1011,7 +1011,7 @@ def test_v26_pending_tags_become_search_words_without_reinstating_declines(tmp_p
         catalog.conn.execute("DELETE FROM schema_version WHERE version > 26")
         catalog.conn.execute("INSERT INTO schema_version (version) VALUES (26)")
     with Catalog(path) as migrated:
-        assert migrated.schema_version == 28
+        assert migrated.schema_version == 29
         assert migrated.tags_of_file(1) == ("beach",)
         assert migrated.ai_suggestion(pending.id).state == "accepted"
         assert migrated.ai_suggestion(declined.id).state == "declined"

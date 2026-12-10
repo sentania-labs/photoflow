@@ -302,7 +302,7 @@ def test_a_video_half_arriving_later_joins_a_still_that_needed_the_id(config, ca
     assert f"20250412_070000-{h8}.mov" in {p.name for p in library_files(cfg)}
 
 
-def test_a_changed_format_leaves_files_already_placed_alone(config, catalog) -> None:
+def test_a_changed_format_renames_the_files_already_placed(config, catalog) -> None:
     stage(config, catalog, {"A": high_heic("CID-A")})
     dates(config, catalog)
     place(config, catalog)
@@ -312,7 +312,8 @@ def test_a_changed_format_leaves_files_already_placed_alone(config, catalog) -> 
     dates(cfg, catalog)
     place(cfg, catalog)
     names = sorted(p.name for p in library_files(cfg))
-    assert old.name in names and "20250412_070000_IMG_B.heic" in names and len(names) == 2
+    assert old.name not in names and "20250412_070000_IMG_B.heic" in names and len(names) == 2
+    assert all(name.startswith("20250412_") for name in names), names
 
 
 # ----------------------------------------------------------------------

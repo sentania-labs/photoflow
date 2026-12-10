@@ -3122,7 +3122,11 @@ class BrowserTab(QWidget):
             if result.job.file_id == wanted:
                 if result.ok:
                     payload = result.payload if isinstance(result.payload, InspectorFacts) else None
-                    self.inspector.show_facts(payload, result.job.file_id, self.index.timezone if self.index else "UTC")
+                    self.inspector.show_facts(
+                        payload, result.job.file_id, self.index.timezone if self.index else "UTC",
+                        roots=tuple(r for r in (getattr(self._config, "library_root", None),
+                                                getattr(self._config, "videos_root", None)) if r is not None),
+                    )
                 else:
                     self.inspector.show_facts(None, result.job.file_id)
                     self.inspector.overview.setText("Could not read this photo's details.")

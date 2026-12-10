@@ -17,6 +17,7 @@ from photoflow.catalog import (
 from photoflow.exit_codes import RunStatus
 from photoflow.icloud.ports import AuditSink
 from photoflow.metadata import AMBIGUOUS_ZONE_NOTE, CONFIDENCE_HIGH, CONFIDENCE_MEDIUM
+from photoflow.naming import DEFAULT_FOLDER_LAYOUT, parse_folder, render_folder
 from photoflow.place import (
     OUTCOME_PLACED,
     Eligible,
@@ -24,7 +25,6 @@ from photoflow.place import (
     local_moment,
     move_placed,
     recover_open_moves,
-    year_month,
 )
 from photoflow.stop import stop_requested
 
@@ -54,20 +54,30 @@ PLACED_MISMATCH_MOVED = "mismatch_moved"
 YearMonth = tuple[str, str]
 
 
-def mismatch_for(relative: str, decision: DateRow | None, zone: ZoneInfo) -> tuple[YearMonth, YearMonth] | None:
+def mismatch_for(
+    relative: str, decision: DateRow | None, zone: ZoneInfo, folder_layout: str = DEFAULT_FOLDER_LAYOUT
+) -> tuple[YearMonth, YearMonth] | None:
     """`((folder year, folder month), (decided year, decided month))` when a photo clearly sits in the wrong month folder, else None.
 
     See the module docstring for the rule. `relative` is the path under the
     library, POSIX-style. Anything the rule does not judge returns None.
     """
     parts = relative.split("/")
-    if len(parts) < 3:
-        return None
-    year, month = parts[0], parts[1]
-    if not (len(year) == 4 and year.isdigit() and 1900 <= int(year) <= 2099):
-        return None
-    if not (len(month) == 2 and month.isdigit() and 1 <= int(month) <= 12):
-        return None
+    if folder_layout != DEFAULT_FOLDER_LAYOUT:
+        # A layout of the owner's own: the folder is judged only when it is
+        # that layout's shape and names a year and a month.
+        said = parse_folder(folder_layout, parts[:-1])
+        if said is None or "year" not in said or "month" not in said:
+            return None
+        year, month = f"{said['year']:04d}", f"{said['month']:02d}"
+    else:
+        if len(parts) < 3:
+            return None
+        year, month = parts[0], parts[1]
+        if not (len(year) == 4 and year.isdigit() and 1900 <= int(year) <= 2099):
+            return None
+        if not (len(month) == 2 and month.isdigit() and 1 <= int(month) <= 12):
+            return None
     if decision is None or decision.chosen is None:
         return None
     if decision.confidence not in (CONFIDENCE_HIGH, CONFIDENCE_MEDIUM):
@@ -100,7 +110,9 @@ def evaluate(config, catalog: Catalog) -> list[LibraryMismatch]:
     found: list[LibraryMismatch] = []
     for row in catalog.adopted_library_files(prefix):
         decision = catalog.current_date_for(row)
-        years = mismatch_for(row.path[len(prefix):], decision, zone)
+        years = mismatch_for(
+            row.path[len(prefix):], decision, zone, getattr(config, "folder_layout", DEFAULT_FOLDER_LAYOUT)
+        )
         if years is None or decision is None or decision.chosen is None or row.id is None:
             continue
         (folder_year, folder_month), (decided_year, decided_month) = years
@@ -266,8 +278,9 @@ def move_mismatched(
         if row is None or copy is None or decision is None or decision.chosen is None:
             report.skipped += 1
             continue
-        year, month = year_month(decision.chosen, zone)
-        dest = _free_name(root / year / month, Path(copy.path).name, catalog, taken)
+        layout = getattr(config, "folder_layout", DEFAULT_FOLDER_LAYOUT)
+        folder = root.joinpath(*render_folder(layout, local_moment(decision.chosen, zone)))
+        dest = _free_name(folder, Path(copy.path).name, catalog, taken)
         taken.add(dest.as_posix())
         outcome = move_placed(
             copy, dest, Eligible(reason=PLACED_MISMATCH_MOVED, chosen=decision.chosen, decision=decision),

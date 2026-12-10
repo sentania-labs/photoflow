@@ -7,7 +7,8 @@ Since then: an optional separate folder for videos (Settings, Your videos), a
 Duplicates entry in Photos with one approval for every exact copy, a side by
 side compare and "not the same photo", and Remove: take a selection or a whole
 filtered set out of the library into Removed, put it back, or delete it for
-good from there.
+good from there. The folder layout is configurable (Settings, Folder layout),
+and changing it or the file names reorganizes the photos already in the library.
 See [the product specification](SPEC.md) for the intended product behavior and
 [first run](FIRST-RUN.md) for setup. Planned features are not guarantees.
 

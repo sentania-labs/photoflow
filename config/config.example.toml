@@ -135,9 +135,19 @@ default = "since-last-sync"
 # {stem} (original name), {source} (account or folder name) and {id} (first
 # eight hex digits of the file's SHA-256). Optional; the default is the
 # value below. Without {id}, two different files that would share a name
-# get `-<id>` on the later one. Applies to files placed from then on.
+# get `-<id>` on the later one.
 # Other presets: "{date}_{time}_{stem}" and "{date}_{time}".
 name_format = "{stem}-{id}"
+
+# The folders under the photos folder (and the videos folder), from each
+# file's date. Tokens: {year} {month} {month_name} (April) {month_short}
+# (Apr) {day}. Use / between levels: "{year}/{month}-{month_name}" gives
+# 2026/04-April. Default "{year}/{month}".
+#
+# Changing this or name_format moves and renames the photos and videos
+# already in the library to match: the next run does it, or
+# `photoflow layout apply`. `photoflow layout` shows what would move first.
+# folder_layout = "{year}/{month}"
 
 # With [paths] videos_root set: whether the video half of a Live Photo stays
 # beside its still in the photos folder (true, the default, so the photo

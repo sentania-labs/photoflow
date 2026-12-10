@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from photoflow.cli import Config, ConfigError, load_config
-from photoflow.naming import DEFAULT_NAME_FORMAT
+from photoflow.naming import DEFAULT_FOLDER_LAYOUT, DEFAULT_NAME_FORMAT
 from photoflow.period import SCHEDULED_DEFAULT
 
 __all__ = ["dump_toml", "plain_config_error", "update_config_dict", "write_config_file"]
@@ -161,11 +161,19 @@ def update_config_dict(raw: dict[str, Any], config: Config) -> dict[str, Any]:
     if isinstance(raw.get("library"), dict):
         raw["library"].pop("book_year_start", None)
     clips_with_photo = bool(getattr(config, "live_clips_with_photo", True))
-    if "library" in raw or config.name_format != DEFAULT_NAME_FORMAT or not clips_with_photo:
+    folder_layout = getattr(config, "folder_layout", DEFAULT_FOLDER_LAYOUT)
+    if (
+        "library" in raw
+        or config.name_format != DEFAULT_NAME_FORMAT
+        or folder_layout != DEFAULT_FOLDER_LAYOUT
+        or not clips_with_photo
+    ):
         library = raw.setdefault("library", {})
         if isinstance(library, dict):
             if config.name_format != DEFAULT_NAME_FORMAT or "name_format" in library:
                 library["name_format"] = config.name_format
+            if folder_layout != DEFAULT_FOLDER_LAYOUT or "folder_layout" in library:
+                library["folder_layout"] = folder_layout
             if not clips_with_photo or "live_clips_with_photo" in library:
                 library["live_clips_with_photo"] = clips_with_photo
             if not library:

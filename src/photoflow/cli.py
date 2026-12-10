@@ -95,7 +95,14 @@ from photoflow.audit import DEFAULT_KEEP as DEFAULT_LOG_KEEP
 from photoflow.audit import DEFAULT_LEVEL as DEFAULT_LOG_LEVEL
 from photoflow.audit import DEFAULT_MAX_MB as DEFAULT_LOG_MAX_MB
 from photoflow.audit import LEVELS as LOG_LEVELS
-from photoflow.naming import DEFAULT_NAME_FORMAT, NameFormatError, validate_name_format
+from photoflow.naming import (
+    DEFAULT_FOLDER_LAYOUT,
+    DEFAULT_NAME_FORMAT,
+    FolderLayoutError,
+    NameFormatError,
+    validate_folder_layout,
+    validate_name_format,
+)
 from photoflow.period import SCHEDULED_DEFAULT, Period, PeriodSpecError, resolve_period
 from photoflow.place import PlaceReport, run_place
 from photoflow.providers import (
@@ -472,6 +479,11 @@ class Config:
     #: `[library] name_format` (`photoflow.naming`): the template for the
     #: name of a file placed from now on. The default is `{stem}-{id}`.
     name_format: str = DEFAULT_NAME_FORMAT
+    #: `[library] folder_layout` (`photoflow.naming`): the folders a file is
+    #: filed under inside the photos and the videos folder. The default is
+    #: `{year}/{month}`. Changing it, or `name_format`, is applied to the
+    #: files already there by `photoflow.reorganize`.
+    folder_layout: str = DEFAULT_FOLDER_LAYOUT
     #: `[paths] videos_root` (`photoflow.videos`): where video files are filed,
     #: `<videos_root>/<YYYY>/<MM>/<name>`. None (the default) files them with
     #: the photos under `library_root`.
@@ -633,6 +645,7 @@ def load_config(path: Path) -> Config:
         check_for_updates=_check_for_updates(raw),
         download_workers=_download_workers(raw),
         name_format=_name_format(raw),
+        folder_layout=_folder_layout(raw),
         videos_root=videos_root,
         live_clips_with_photo=_live_clips_with_photo(raw),
         **_logging_config(raw),
@@ -650,6 +663,19 @@ def _name_format(raw: Mapping[str, Any]) -> str:
         return validate_name_format(value)
     except NameFormatError as exc:
         raise ConfigError(f"config [library] name_format: {exc}") from exc
+
+
+def _folder_layout(raw: Mapping[str, Any]) -> str:
+    table = raw.get("library", {})
+    if not isinstance(table, Mapping):
+        raise ConfigError("config [library] must be a table")
+    value = table.get("folder_layout", DEFAULT_FOLDER_LAYOUT)
+    if not isinstance(value, str):
+        raise ConfigError("config [library] folder_layout must be a string")
+    try:
+        return validate_folder_layout(value)
+    except FolderLayoutError as exc:
+        raise ConfigError(f"config [library] folder_layout: {exc}") from exc
 
 
 def _live_clips_with_photo(raw: Mapping[str, Any]) -> bool:
@@ -2497,6 +2523,61 @@ def run_videos_command(
     return RunStatus.OK
 
 
+def run_layout_command(
+    config: Config,
+    *,
+    action: str | None,
+    sink: AuditSink,
+    index: HashIndex,
+    stream: TextIO,
+) -> RunStatus:
+    """`photoflow layout` and `layout apply`: the folder layout and file names, and the files already filed.
+
+    With no action, prints `[library] folder_layout` and `name_format`,
+    what applying them would move, a few of the owner's own files before
+    and after, and the earlier layouts, changing nothing. `apply` scans the
+    library folder (so files copied in by hand are known), records the
+    change when the config differs from what was last applied, and moves
+    every file that is not at its path: journaled, one at a time, a rename
+    where the drive allows. To go back, set the two keys to an earlier
+    pair and apply again.
+    """
+    from photoflow import reorganize
+    from photoflow.naming import layout_caution, show_layout
+
+    if not isinstance(index, Catalog):
+        raise ConfigError("layout needs the SQLite catalog; the configured index is not one")
+    if action == "apply":
+        from photoflow.library_scan import run_library_scan
+
+        run_library_scan(config, sink=sink, catalog=index, stream=None)
+        reorganize.note_config(config, index, sink, via="cli")
+        return reorganize.reorganize(config, catalog=index, sink=sink, stream=stream).status
+    plan = reorganize.plan_moves(config, index)
+    print(f"folder layout: {show_layout(config.folder_layout)}", file=stream)
+    print(f"file names: {config.name_format}", file=stream)
+    caution = layout_caution(config.folder_layout)
+    if caution:
+        print(f"  note: {caution}", file=stream)
+    owed = index.open_layout_change()
+    if owed is not None:
+        print(f"  a reorganize is not finished ({owed.moved} moved so far)", file=stream)
+    print(
+        f"  in place {plan.in_place}, to move {len(plan.moves)} ({plan.photos} photos, {plan.videos} videos), "
+        f"left where the owner put them {plan.left}",
+        file=stream,
+    )
+    for before, after in plan.samples():
+        print(f"    {before}\n      -> {after}", file=stream)
+    if plan.moves and not plan.available:
+        print("  the photos or videos folder cannot be reached", file=stream)
+    elif plan.moves:
+        print("  'photoflow layout apply' moves them", file=stream)
+    for earlier in reorganize.earlier_layouts(config, index):
+        print(f"  earlier: {show_layout(earlier.folder_layout)} with {earlier.name_format} (until {earlier.until[:10]})", file=stream)
+    return RunStatus.OK
+
+
 def run_albums_command(
     config: Config,
     *,
@@ -3716,6 +3797,16 @@ def build_parser() -> argparse.ArgumentParser:
     videos_back = videos_actions.add_parser("put-back", help="return videos to the path their last move between the trees took them from")
     videos_back.add_argument("--ids", type=int, nargs="+", default=None, metavar="ID", help="the video file ids")
 
+    layout_parser = subparsers.add_parser(
+        "layout",
+        help=(
+            "the folder layout and file names ([library] folder_layout and name_format). With nothing, says what "
+            "applying them would move; 'layout apply' moves every filed photo and video to the path they give it"
+        ),
+    )
+    layout_actions = layout_parser.add_subparsers(dest="layout_action")
+    layout_actions.add_parser("apply", help="move every filed photo and video that is not at the path the layout and name format give it")
+
     albums = subparsers.add_parser(
         "albums",
         help=(
@@ -4619,6 +4710,14 @@ def _main(argv: list[str] | None, stream: OutputCopy) -> int:
                 stream=stream,
             )
             set_failure_site(FailureSite.VIDEOS_EXIT_CODE)
+            return int(exit_code_for(status))
+
+        if args.command == "layout":
+            set_failure_site(FailureSite.LAYOUT_RUN)
+            status = run_layout_command(
+                config, action=getattr(args, "layout_action", None), sink=sink, index=index, stream=stream,
+            )
+            set_failure_site(FailureSite.LAYOUT_EXIT_CODE)
             return int(exit_code_for(status))
 
         if args.command == "diagnose":

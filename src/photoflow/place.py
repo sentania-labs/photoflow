@@ -109,7 +109,14 @@ from typing import TextIO
 from zoneinfo import ZoneInfo
 
 from photoflow import __version__
-from photoflow.naming import DEFAULT_NAME_FORMAT, has_id, ordinal_name, render_name
+from photoflow.naming import (
+    DEFAULT_FOLDER_LAYOUT,
+    DEFAULT_NAME_FORMAT,
+    has_id,
+    ordinal_name,
+    render_folder,
+    render_name,
+)
 from photoflow.catalog import (
     DATE_SOURCE_OWNER,
     LIBRARY_SOURCE,
@@ -163,6 +170,8 @@ __all__ = [
     "PLACED_REVIEW_SET",
     "PLACED_WITH_STILL",
     "PLACED_CORRECTED",
+    "PLACED_REORGANIZED",
+    "folder_tracks_date",
     "PLACED_UNDONE",
     "PLACED_SET_ASIDE",
     "PLACED_RESTORED",
@@ -222,6 +231,8 @@ PLACED_RESTORED = PLACEMENT_REASON_RESTORED
 #: `[paths] videos_root` (or the Live Photo clip setting) changed, or because
 #: the folder scan found it copied into the photos folder (`photoflow.videos`).
 PLACED_VIDEO_MOVED = "video_moved"
+#: The folder layout or the file name format changed and the file followed it (`photoflow.reorganize`).
+PLACED_REORGANIZED = "reorganized"
 #: Why a video with a decision stayed in staging: the videos folder could not
 #: be reached (a drive not plugged in). `place.item` outcome `pending`.
 PENDING_VIDEOS_FOLDER = "videos_folder_unavailable"
@@ -457,7 +468,27 @@ def run_place(
     # by hand is folded onto his copy, not filed a second time.
     local_sources = frozenset(config.local_source_names()) | {LIBRARY_SOURCE}
     name_format = getattr(config, "name_format", DEFAULT_NAME_FORMAT)
+    folder_layout = getattr(config, "folder_layout", DEFAULT_FOLDER_LAYOUT)
     videos = VideoRouting.of(config)
+    if not dry_run:
+        from photoflow.reorganize import note_config, reorganize
+
+        # A layout or name format changed in the config file by hand is a
+        # change like any other: recorded, then applied below.
+        note_config(config, catalog, sink, via="place")
+    if not dry_run and catalog.open_layout_change() is not None:
+        # A change of the folder layout or the file names is still being
+        # applied (it was just made, it was stopped, or the PC restarted).
+        # It is finished first, so new files never land in a library that
+        # is in two layouts.
+        owed = reorganize(config, catalog=catalog, sink=sink, stream=stream, via="place")
+        if owed.stopped:
+            print(
+                f"{account.name}: placing waits until the library has finished reorganizing; "
+                "run photoflow layout apply, or go back to the earlier layout",
+                file=stream,
+            )
+            return PlaceReport(status=RunStatus.INCOMPLETE)
     run_id = (
         None
         if dry_run
@@ -481,6 +512,7 @@ def run_place(
             library_root=library_root,
             zone=zone,
             name_format=name_format,
+            folder_layout=folder_layout,
             sink=sink,
             catalog=catalog,
             run_id=run_id,
@@ -514,6 +546,7 @@ def _run_place(
     dry_run: bool,
     local_sources: frozenset[str] = frozenset(),
     name_format: str = DEFAULT_NAME_FORMAT,
+    folder_layout: str = DEFAULT_FOLDER_LAYOUT,
     videos: VideoRouting = VideoRouting(),
 ) -> PlaceReport:
     report = PlaceReport(status=RunStatus.OK, dry_run=dry_run)
@@ -539,7 +572,7 @@ def _run_place(
     replace_corrected(
         account, library_root=library_root, zone=zone, catalog=catalog, sink=sink,
         report=report, still_open=still_open, dry_run=dry_run, name_format=name_format,
-        videos_root=videos.root,
+        videos_root=videos.root, folder_layout=folder_layout,
     )
 
     # Duplicate marks are reconsidered every run. A mark says the library
@@ -627,6 +660,7 @@ def _run_place(
         dest = library_destination(
             copy, verdict.chosen, verdict.decision, library_root=root, zone=zone,
             catalog=catalog, taken=taken, stills=stills, name_format=name_format,
+            folder_layout=folder_layout,
         )
         if dry_run:
             taken.add(dest.as_posix())
@@ -721,6 +755,7 @@ def replace_corrected(
     only: frozenset[int] | None = None,
     name_format: str = DEFAULT_NAME_FORMAT,
     videos_root: Path | None = None,
+    folder_layout: str = DEFAULT_FOLDER_LAYOUT,
 ) -> list[tuple[CopyRecord, object]]:
     """Move every placed file the owner has corrected whose folder disagrees with its decision.
 
@@ -762,15 +797,15 @@ def replace_corrected(
         if chosen is None:
             continue
         try:
-            wanted = year_month(chosen, zone)
+            local_moment(chosen, zone)
         except ValueError:
             continue
         current = placed_under(copy, catalog)
         try:
-            sitting = year_month(current, zone) if current is not None else None
+            same_folder = current is not None and not folder_tracks_date(folder_layout, current, chosen, zone)
         except ValueError:
-            sitting = None
-        if sitting == wanted and not (
+            same_folder = False
+        if same_folder and not (
             current is not None and name_tracks_date(name_format, current, chosen, zone)
         ):
             continue
@@ -782,6 +817,7 @@ def replace_corrected(
             copy, chosen, decision,
             library_root=tree_root_of(copy.path, library_root=library_root, videos_root=videos_root), zone=zone,
             catalog=catalog, taken=taken, stills=stills, name_format=name_format,
+            folder_layout=folder_layout,
         )
         taken.add(dest.as_posix())
         if dest == Path(copy.path):
@@ -812,6 +848,13 @@ def name_tracks_date(name_format: str, placed: str, wanted: str, zone: tzinfo) -
     )
 
 
+def folder_tracks_date(folder_layout: str, placed: str, wanted: str, zone: tzinfo) -> bool:
+    """True when `folder_layout` files the date a file was placed under in another folder than its wanted date."""
+    return render_folder(folder_layout, local_moment(placed, zone)) != render_folder(
+        folder_layout, local_moment(wanted, zone)
+    )
+
+
 def wanted_date(copy: CopyRecord, decision: DateRow, catalog: Catalog, *, _depth: int = 0) -> str | None:
     """The date whose year and month folder a placed file with a decision history belongs under.
 
@@ -833,7 +876,7 @@ def wanted_date(copy: CopyRecord, decision: DateRow, catalog: Catalog, *, _depth
     if decision.source == DATE_SOURCE_OWNER and decision.chosen:
         return decision.chosen
     for row in reversed(catalog.placements_for_file(copy.id or 0)):
-        if row.state == PLACEMENT_DONE and row.reason not in (PLACED_CORRECTED, PLACED_UNDONE):
+        if row.state == PLACEMENT_DONE and row.reason not in (PLACED_CORRECTED, PLACED_UNDONE, PLACED_REORGANIZED):
             return row.chosen
     return decision.chosen
 
@@ -848,8 +891,14 @@ def move_placed(
     sink: AuditSink,
     report: PlaceReport,
     dry_run: bool = False,
+    rename: bool = False,
 ) -> object:
     """Move one library file to another library folder by the journal, and report it.
+
+    `rename` asks for the move to be a rename when both paths are on one
+    drive (`photoflow.reorganize`): the same journal row, no second copy,
+    and a synced folder sees a move instead of a delete and an upload. It
+    falls back to the copy when the rename cannot be done.
 
     The same `_move` a placement uses (journal, copy to a partial, verify,
     rename, record, delete, done), so an interruption anywhere is
@@ -869,7 +918,7 @@ def move_placed(
             dest=dest, year=year, month=month, dry_run=True,
         )
         return OUTCOME_PLACED
-    outcome = _move(copy, dest, verdict, account=account, catalog=catalog, sink=sink)
+    outcome = _move(copy, dest, verdict, account=account, catalog=catalog, sink=sink, rename=rename)
     if outcome is OUTCOME_PLACED:
         report.corrected += 1
         _emit_item(
@@ -911,8 +960,16 @@ def library_destination(
     taken: set[str],
     stills: dict[int, str] | None = None,
     name_format: str = DEFAULT_NAME_FORMAT,
+    folder_layout: str = DEFAULT_FOLDER_LAYOUT,
+    planned: dict[int, Path] | None = None,
 ) -> Path:
-    """The library path for one file under one chosen date: `<library_root>/<YYYY>/<MM>/<name>.<ext>`.
+    """The library path for one file under one chosen date: `<library_root>/<layout folders>/<name>.<ext>`.
+
+    `planned` is where files earlier in the same plan are going (a
+    reorganize): a Live Photo's video half takes its still's new name from
+    it, not the name the still has on disk now.
+
+    `folder_layout` is `[library] folder_layout`; the default is `<YYYY>/<MM>`.
 
     The naming rule in the module docstring, shared by the placement walk
     and the correction's moves. `taken` is the set of paths earlier files of
@@ -920,13 +977,12 @@ def library_destination(
     `name_format` is `[library] name_format`; the default is the slice 5
     `<stem>-<h8>[-n]` name.
     """
-    year, month = year_month(chosen, zone)
-    folder = library_root / year / month
+    folder = library_root.joinpath(*render_folder(folder_layout, local_moment(chosen, zone)))
     fragment = _fragment(copy, decision, catalog, stills if stills is not None else {})
     stem, suffix = _stem_and_suffix(copy, catalog)
     base = _base_name(
         name_format, copy, decision, catalog, folder=folder, stem=stem, fragment=fragment,
-        moment=local_moment(chosen, zone), zone=zone,
+        moment=local_moment(chosen, zone), zone=zone, planned=planned,
     )
     return _free_destination(
         folder, base, fragment, suffix, copy, catalog, taken, with_id=has_id(name_format)
@@ -964,6 +1020,7 @@ def _base_name(
     fragment: str,
     moment: datetime,
     zone: tzinfo,
+    planned: dict[int, Path] | None = None,
 ) -> str:
     """The name before its ordinal and extension.
 
@@ -975,6 +1032,11 @@ def _base_name(
     if name_format == DEFAULT_NAME_FORMAT:
         return f"{stem}-{fragment}"
     if decision is not None and decision.paired_with is not None and decision.paired_with != copy.id:
+        going = (planned or {}).get(decision.paired_with)
+        if going is not None:
+            if going.parent == folder:
+                return going.stem
+            return render_name(name_format, stem=stem, source=copy.account, fingerprint=fragment, moment=moment)
         still = catalog.copy_by_id(decision.paired_with)
         if still is not None and catalog.is_placed(still) and Path(still.path).parent == folder:
             placed = placed_under(still, catalog)
@@ -1326,8 +1388,15 @@ def _move(
     account: str,
     catalog: Catalog,
     sink: AuditSink,
+    rename: bool = False,
 ) -> str | Hold | Exception:
     """Journal, copy, verify, record, delete. One file.
+
+    With `rename`, the copy, verify and delete are one rename on the same
+    drive: the journal row is written first all the same, and recovery
+    reads the two paths exactly as it does for a copy (the file is at one
+    of them, never at neither). A rename that cannot be done (another
+    drive, a name in the way) falls back to the copy.
 
     Returns `OUTCOME_PLACED`, a `Hold` (the source could not be read, or is
     not the catalog's bytes: held `unreadable` with the move rolled back),
@@ -1339,6 +1408,19 @@ def _move(
     assert copy.id is not None
     source = Path(copy.path)
     placement_id = _journal(catalog, copy, source, dest, verdict)
+    if rename and not source.is_file():
+        # Gone, or moved by another run since the plan was made. Whatever is at `dest` is not this move's to remove.
+        catalog.set_placement_state(placement_id, PLACEMENT_ROLLED_BACK, note="the file is not where the catalog has it")
+        return OSError(f"{source} is not there")
+    if rename and _rename_into(source, dest):
+        _mark_copied(catalog, placement_id)
+        try:
+            _record(catalog, placement_id, copy, dest)
+        except CatalogConflict as exc:
+            _rollback(catalog, placement_id, dest, copy.sha256, note=str(exc), source=source)
+            return exc
+        _mark_done(catalog, placement_id)
+        return OUTCOME_PLACED
     try:
         _copy_to_partial(source, dest, copy.sha256)
         _install(dest, copy.sha256)
@@ -1361,6 +1443,24 @@ def _move(
         return exc
     _mark_done(catalog, placement_id)
     return OUTCOME_PLACED
+
+
+def _rename_into(source: Path, dest: Path) -> bool:
+    """Rename `source` to `dest` when nothing is at `dest`. False when it was not done; the source is then untouched."""
+    try:
+        if not source.is_file() or source.is_symlink() or dest.exists() or dest.is_symlink():
+            return False
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.parent.resolve() != dest.parent.absolute():
+            return False  # a link or junction on the way: the copy path decides, never a rename through it
+        if os.name == "nt":
+            os.rename(source, dest)  # refuses an existing name on Windows
+        else:
+            os.link(source, dest)  # refuses an existing name; a plain rename would replace it
+            source.unlink()
+        return True
+    except OSError:
+        return False
 
 
 def _journal(catalog: Catalog, copy: CopyRecord, source: Path, dest: Path, verdict: Eligible) -> int:
@@ -1482,20 +1582,34 @@ def _mark_done(catalog: Catalog, placement_id: int) -> None:
     catalog.set_placement_state(placement_id, PLACEMENT_DONE)
 
 
-def _rollback(catalog: Catalog, placement_id: int, dest: Path, sha256: str, *, note: str) -> None:
+def _rollback(
+    catalog: Catalog, placement_id: int, dest: Path, sha256: str, *, note: str, source: Path | None = None
+) -> None:
     """Abandon a move whose library copy is not yet recorded. The staging copy is untouched.
 
     Removes the partial, and a copy at `dest` only when it is these bytes
     and no catalog row owns it (so it can only be this move's own copy).
+    `source` is the path the move started from: when it is given and the
+    file is no longer there (the move was a rename), the copy at `dest` is
+    the only one and is moved back, never deleted.
     """
     _partial_for(dest).unlink(missing_ok=True)
     try:
-        if (
+        if source is not None and not source.exists() and not source.is_symlink() and dest.is_file():
+            # The move was a rename into a name nothing held, so the file at `dest` is this one and the only copy.
+            source.parent.mkdir(parents=True, exist_ok=True)
+            os.rename(dest, source)
+        elif (
             dest.is_file()
             and catalog.copy_for_path(dest.as_posix()) is None
             and calculate_hash(dest) == sha256
         ):
-            dest.unlink()
+            if source is not None and not _intact(source, sha256):
+                if not source.exists() and not source.is_symlink():
+                    source.parent.mkdir(parents=True, exist_ok=True)
+                    os.rename(dest, source)
+            else:
+                dest.unlink()
     except OSError:
         pass
     catalog.set_placement_state(placement_id, PLACEMENT_ROLLED_BACK, note=note)
@@ -1545,7 +1659,7 @@ def _recover(
             except CatalogConflict as exc:
                 # The name was taken by another row while this move slept.
                 # Our copy is removed and the file is placed afresh below.
-                _rollback(catalog, row.id, dest, row.sha256, note=str(exc))
+                _rollback(catalog, row.id, dest, row.sha256, note=str(exc), source=source)
                 report.rolled_back += 1
                 sink.emit("place.recovered", {**fields, "outcome": "rolled_back", "message": str(exc)})
                 return

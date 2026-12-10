@@ -1514,7 +1514,7 @@ def test_a_v21_catalog_gains_the_run_trigger_column_with_unknown_history(tmp_pat
 
     db = tmp_path / "catalog.sqlite"
     with Catalog(db) as catalog:
-        assert catalog.schema_version == SCHEMA_VERSION == 28
+        assert catalog.schema_version == SCHEMA_VERSION == 29
         old = catalog.start_run(account="primary", period="2026-10")
         catalog.finish_run(old, status="complete", counts={})
     raw = sqlite3.connect(db)

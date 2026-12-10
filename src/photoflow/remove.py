@@ -571,6 +571,13 @@ def restore_files(
         report.restored.extend(back)
         if status is not RunStatus.OK:
             report.failed.extend(i for i in was_aside if i not in back)
+    if report.restored and catalog.layout_changes(limit=1):
+        # A file comes back to the path it left. When the folder layout or
+        # the file names have changed since, it then follows the layout the
+        # library is in now, like every other file.
+        from photoflow.reorganize import settle_files
+
+        settle_files(config, report.restored, catalog=catalog, sink=sink)
     if report.restored or report.gone or report.failed:
         sink.emit(
             "remove.restored",

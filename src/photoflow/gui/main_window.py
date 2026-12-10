@@ -70,6 +70,8 @@ def doing_words(job) -> str:
         return "making your photo book folder"
     if job.kind in (JobKind.SYNC, JobKind.DOWNLOAD, JobKind.IMPORT_LOCAL):
         return "getting photos"
+    if job.kind == JobKind.LAYOUT_ACTION:
+        return "reorganizing your folders"
     if job.kind == JobKind.AUTH:
         return "signing in"
     return "working on your photos"
