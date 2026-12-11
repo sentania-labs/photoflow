@@ -68,6 +68,8 @@ class FailureSite(StrEnum):
     REMOVE_EXIT_CODE = "cli_remove_exit_code"
     VIDEOS_RUN = "cli_videos_run"
     VIDEOS_EXIT_CODE = "cli_videos_exit_code"
+    LAYOUT_RUN = "cli_layout_run"
+    LAYOUT_EXIT_CODE = "cli_layout_exit_code"
     ALBUMS_RUN = "cli_albums_run"
     ALBUMS_EXIT_CODE = "cli_albums_exit_code"
     AI_RUN = "cli_ai_run"

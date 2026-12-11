@@ -205,7 +205,7 @@ def test_v26_migration_creates_event_storage_and_applies_only_open_words(tmp_pat
         c.conn.execute("DELETE FROM schema_version WHERE version > 26")
         c.conn.execute("INSERT INTO schema_version VALUES (26)")
     with Catalog(path) as c:
-        assert c.schema_version == 28
+        assert c.schema_version == 29
         assert c.tags_of_file(1) == ("beach",)
         assert c.ai_suggestion(row.id).state == "accepted"
         assert not read_events(None, c).ready

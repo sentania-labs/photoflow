@@ -117,9 +117,13 @@ Actual managed filenames must be collision-safe, stable, and human-readable wher
 
 #### Managed filenames (slice 5 rule)
 
-A placed file lives at `<library_root>/<YYYY>/<MM>/<name>`. Year and month are the file's chosen date read in `[period] timezone`: a value carrying an offset is converted, a wall clock without one is taken as written.
+A placed file lives at `<library_root>/<YYYY>/<MM>/<name>` by default. Year and month are the file's chosen date read in `[period] timezone`: a value carrying an offset is converted, a wall clock without one is taken as written.
 
-`<name>` is `<stem>-<h8>.<ext>` by default; `[library] name_format` (config README) changes its shape with a token template, and applies to files placed from then on. The rest of this section describes the default:
+`[library] folder_layout` (config README) changes the folders with a token template (`{year}/{month}-{month_name}` gives `2026/04-April`); photos and videos share it. `<name>` is `<stem>-<h8>.<ext>` by default; `[library] name_format` changes its shape the same way.
+
+Changing either one reorganizes the library: every photo and video PhotoFlow placed is moved and renamed to match, as journaled moves that survive an interruption. The owner is shown how many files move and confirms first (Settings), or runs `photoflow layout apply`; `photoflow layout` shows the plan. A reorganize that was stopped is finished before anything new is placed. Files that are not photos or videos stay where they are, a folder left empty is removed, files in Removed are not touched, and a file the owner filed by hand keeps its name. The last three layouts are kept so the owner can go back to one. There is no separate undo.
+
+The rest of this section describes the default name:
 
 - `<stem>` is the original filename's stem (the source's own name for the asset, from the iCloud inventory; the staged name when the source has none), with every character outside `[0-9A-Za-z._-]` replaced by `_`.
 - `<h8>` is the first eight hex digits of the file's SHA-256. A Live Photo video half takes its still's `<h8>`, so the pair sorts together.

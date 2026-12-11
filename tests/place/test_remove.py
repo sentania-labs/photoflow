@@ -95,7 +95,7 @@ def remove(config, catalog, ids, sink=None, **kwargs):
 
 
 def test_the_catalog_is_schema_28_with_the_removal_tables(catalog) -> None:
-    assert catalog.schema_version == SCHEMA_VERSION == 28
+    assert catalog.schema_version == SCHEMA_VERSION == 29
     assert {"removals", "removal_members", "duplicate_dismissals"} <= catalog._tables()
 
 
@@ -518,7 +518,7 @@ def test_a_v27_catalog_gains_the_removal_tables_and_keeps_what_it_held(config, c
     catalog.close()
 
     with Catalog(path) as migrated:
-        assert migrated.schema_version == 28
+        assert migrated.schema_version == 29
         assert {"removals", "removal_members", "duplicate_dismissals", "video_notices"} <= migrated._tables()
         assert migrated.is_placed(migrated.copy_by_id(first.id))
         assert migrated.owner_removals() == [] and migrated.dismissed_duplicate_groups() == {}

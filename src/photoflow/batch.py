@@ -810,7 +810,10 @@ def _one(
         # it? An interrupted run leaves the decision recorded and the move
         # half done; the file is done only once it sits where it belongs.
         zone = ZoneInfo(config.period.timezone)
-        if not is_settled(catalog, copy, zone=zone, name_format=getattr(config, "name_format", DEFAULT_NAME_FORMAT)):
+        if not is_settled(
+            catalog, copy, zone=zone, name_format=getattr(config, "name_format", DEFAULT_NAME_FORMAT),
+            folder_layout=getattr(config, "folder_layout", "{year}/{month}"),
+        ):
             return _finish_move(config, copy, catalog=catalog, sink=sink)
     if outcome is not None:
         return BatchItem(file_id, outcome, reason, account, path)

@@ -211,6 +211,7 @@ def _facts(config, version: str, now: datetime, nightly: bool | None) -> list[st
         f"  The nightly check covers: {config.period.default}",
         f"  Book year starts: month {config.book_year_start[0]}, day {config.book_year_start[1]}",
         f"  Time zone: {config.period.timezone}",
+        f"  Folder layout: {getattr(config, 'folder_layout', '{year}/{month}')}",
         f"  File names: {config.name_format}",
         f"  Download speed: {config.download_workers}",
         f"  AI features: {_yes(bool(config.ai.enabled))}",

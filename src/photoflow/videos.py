@@ -52,6 +52,7 @@ from photoflow.catalog import PLACEMENT_DONE, Catalog, CopyRecord
 from photoflow.exit_codes import RunStatus
 from photoflow.icloud.ports import AuditSink
 from photoflow.metadata import CONFIDENCE_HIGH, CONFIDENCE_MEDIUM
+from photoflow.naming import DEFAULT_FOLDER_LAYOUT, parse_folder, render_folder
 from photoflow.place import (
     DeleteFailed,
     OUTCOME_PLACED,
@@ -66,7 +67,7 @@ from photoflow.place import (
     recover_open_moves,
     root_available,
     tree_root_of,
-    year_month,
+    local_moment,
 )
 from photoflow.stop import stop_requested
 
@@ -206,7 +207,10 @@ def plan_moves(
             else:
                 plan.in_place += 1
             continue
-        dest = _destination(copy, decision, current=current, wanted=wanted, clip=clip, zone=zone, catalog=catalog, taken=taken)
+        dest = _destination(
+            copy, decision, current=current, wanted=wanted, clip=clip, zone=zone, catalog=catalog, taken=taken,
+            folder_layout=getattr(config, "folder_layout", DEFAULT_FOLDER_LAYOUT),
+        )
         if dest is None:
             plan.in_place += 1
             continue
@@ -240,7 +244,8 @@ def _source_names(config) -> list[str]:
 
 
 def _destination(
-    copy: CopyRecord, decision, *, current: Path, wanted: Path, clip: bool, zone, catalog: Catalog, taken: set[str]
+    copy: CopyRecord, decision, *, current: Path, wanted: Path, clip: bool, zone, catalog: Catalog, taken: set[str],
+    folder_layout: str = DEFAULT_FOLDER_LAYOUT,
 ) -> Path | None:
     """The path in the other tree: the same year and month folder, the same name, the next free `-n` if taken.
 
@@ -261,14 +266,18 @@ def _destination(
     except ValueError:
         relative = Path(path.name)
     parts = relative.parent.parts
-    if not (len(parts) == 2 and _YEAR.match(parts[0]) and _MONTH.match(parts[1])):
+    if folder_layout == DEFAULT_FOLDER_LAYOUT:
+        shaped = len(parts) == 2 and bool(_YEAR.match(parts[0])) and bool(_MONTH.match(parts[1]))
+    else:
+        shaped = parse_folder(folder_layout, parts) is not None
+    if not shaped:
         if decision is not None and decision.chosen and decision.confidence in (CONFIDENCE_HIGH, CONFIDENCE_MEDIUM):
             try:
-                year, month = year_month(decision.chosen, zone)
+                folders = render_folder(folder_layout, local_moment(decision.chosen, zone))
             except ValueError:
-                year = month = ""
-            if year:
-                return _free(wanted / year / month, path.name, copy, catalog, taken)
+                folders = ()
+            if folders:
+                return _free(wanted.joinpath(*folders), path.name, copy, catalog, taken)
     return _free(wanted / relative.parent, path.name, copy, catalog, taken)
 
 

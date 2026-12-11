@@ -796,7 +796,7 @@ def dialog_for(request: PromptRequest, parent=None) -> QDialog:
 
 
 #: What `main_window.doing_words` says for the jobs that stop after the photo they are on (`JobKind.STOPPABLE`).
-STOPS_AFTER_THE_PHOTO = ("getting photos", "making your photo book folder")
+STOPS_AFTER_THE_PHOTO = ("getting photos", "making your photo book folder", "reorganizing your folders")
 
 
 def _what_happens_next(doing: str) -> str:

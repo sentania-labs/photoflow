@@ -32,7 +32,18 @@ import re
 from datetime import datetime
 
 __all__ = [
+    "DEFAULT_FOLDER_LAYOUT",
     "DEFAULT_NAME_FORMAT",
+    "FolderLayoutError",
+    "LAYOUT_PRESETS",
+    "LAYOUT_TOKENS",
+    "MONTH_NAMES",
+    "layout_caution",
+    "layout_parts",
+    "parse_folder",
+    "render_folder",
+    "show_layout",
+    "validate_folder_layout",
     "NAME_PRESETS",
     "NameFormatError",
     "TOKENS",
@@ -51,6 +62,28 @@ NAME_PRESETS: tuple[tuple[str, str], ...] = (
     ("Date and time only", "{date}_{time}"),
 )
 
+#: `[library] folder_layout`: the folders a file is filed under, inside the
+#: photos folder and the videos folder alike. `/` separates folder levels
+#: (`\\` is read as `/`); the default is the year and month PhotoFlow has
+#: always used. Any shape is allowed: the owner drives it.
+DEFAULT_FOLDER_LAYOUT = "{year}/{month}"
+
+#: `(label, layout)` for the Settings choices; the first is the default.
+LAYOUT_PRESETS: tuple[tuple[str, str], ...] = (
+    ("Year, then month", DEFAULT_FOLDER_LAYOUT),
+    ("Year, then month with its name", "{year}/{month}-{month_name}"),
+    ("Year, then year-month", "{year}/{year}-{month}"),
+    ("Year, month, day", "{year}/{month}/{day}"),
+)
+
+LAYOUT_TOKENS = ("year", "month", "month_name", "month_short", "day")
+
+#: English only, whatever the display language: one library reads the same on every machine.
+MONTH_NAMES = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+
 TOKENS = ("year", "month", "day", "hour", "minute", "second", "date", "time", "stem", "source", "id")
 
 _TOKEN = re.compile(r"\{([^{}]*)\}")
@@ -67,6 +100,159 @@ _DEVICE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?=\.|$)", re.IGNOR
 
 class NameFormatError(ValueError):
     """The name format cannot be used."""
+
+
+class FolderLayoutError(ValueError):
+    """The folder layout cannot be used."""
+
+
+_MAX_LAYOUT = 120
+_MAX_LEVELS = 6
+#: What a folder name may hold besides tokens: letters, digits, space and `. _ -`.
+_LAYOUT_UNSAFE = re.compile(r"[^0-9A-Za-z._ {}-]")
+
+
+def _layout_levels(text: str) -> list[str]:
+    return text.replace("\\", "/").split("/")
+
+
+def validate_folder_layout(text: str) -> str:
+    """The layout with `/` between levels, or `FolderLayoutError` saying what is wrong with it.
+
+    The checks are about safety, not taste: known tokens only, no level
+    that is empty, `.` or `..`, nothing Windows refuses in a folder name, no
+    drive or leading separator. A layout without a month, or without any
+    date at all, is allowed (`layout_caution` has the words for it).
+    """
+    if not isinstance(text, str) or not text.strip():
+        raise FolderLayoutError("the folder layout is empty")
+    if len(text) > _MAX_LAYOUT:
+        raise FolderLayoutError(f"the folder layout is longer than {_MAX_LAYOUT} characters")
+    if any(ord(c) < 32 for c in text):
+        raise FolderLayoutError("the folder layout cannot contain control characters")
+    levels = _layout_levels(text)
+    if len(levels) > _MAX_LEVELS:
+        raise FolderLayoutError(f"the folder layout has more than {_MAX_LEVELS} folder levels")
+    for level in levels:
+        if not level.strip():
+            raise FolderLayoutError("the folder layout has an empty folder level (a leading, trailing or doubled \\)")
+        for name in _TOKEN.findall(level):
+            if name not in LAYOUT_TOKENS:
+                raise FolderLayoutError(
+                    f"{{{name}}} is not something PhotoFlow knows; use {', '.join('{' + t + '}' for t in LAYOUT_TOKENS)}"
+                )
+        bare = _TOKEN.sub("", level)
+        if "{" in bare or "}" in bare:
+            raise FolderLayoutError("the folder layout has an unmatched brace")
+        bad = _LAYOUT_UNSAFE.search(level)
+        if bad is not None:
+            raise FolderLayoutError(
+                f"the folder layout cannot contain {bad.group(0)!r}; use letters, digits, spaces and . _ -"
+            )
+        if level != level.strip() or level.endswith("."):
+            raise FolderLayoutError("a folder name cannot start or end with a space, or end with a dot")
+        rendered = _render_level(level, datetime(2025, 1, 2))
+        if rendered in (".", "..") or _DEVICE.match(rendered):
+            raise FolderLayoutError(f"{rendered!r} cannot be used as a folder name")
+        if rendered.lower() == "set-aside":
+            raise FolderLayoutError("set-aside is the folder PhotoFlow keeps removed photos in")
+    return "/".join(levels)
+
+
+def _render_level(level: str, moment: datetime) -> str:
+    values = {
+        "year": f"{moment.year:04d}",
+        "month": f"{moment.month:02d}",
+        "day": f"{moment.day:02d}",
+        "month_name": MONTH_NAMES[moment.month - 1],
+        "month_short": MONTH_NAMES[moment.month - 1][:3],
+    }
+    return _TOKEN.sub(lambda match: values.get(match.group(1), ""), level)
+
+
+def render_folder(layout: str, moment: datetime) -> tuple[str, ...]:
+    """The folder names, outermost first, one file dated `moment` is filed under."""
+    return tuple(_render_level(level, moment) for level in _layout_levels(layout))
+
+
+_LEVEL_PATTERNS = {
+    "year": r"(?P<year%d>\d{4})",
+    "month": r"(?P<month%d>\d{2})",
+    "day": r"(?P<day%d>\d{2})",
+    "month_name": "(?P<month_name%d>" + "|".join(MONTH_NAMES) + ")",
+    "month_short": "(?P<month_short%d>" + "|".join(name[:3] for name in MONTH_NAMES) + ")",
+}
+
+
+def parse_folder(layout: str, parts: tuple[str, ...] | list[str]) -> dict[str, int] | None:
+    """The `year`, `month` and `day` a folder path says under `layout`, or None when it is not that layout's shape.
+
+    The reverse of `render_folder`, for a folder the owner filed a photo in
+    by hand: only the parts the layout carries are returned, and a folder
+    whose tokens disagree with each other (`2025/07-June`) is not the shape.
+    """
+    levels = _layout_levels(layout)
+    if len(levels) != len(parts):
+        return None
+    found: dict[str, int] = {}
+    count = 0
+    for level, part in zip(levels, parts):
+        pattern = ""
+        position = 0
+        for match in _TOKEN.finditer(level):
+            pattern += re.escape(level[position:match.start()])
+            pattern += _LEVEL_PATTERNS[match.group(1)] % count
+            count += 1
+            position = match.end()
+        pattern += re.escape(level[position:])
+        got = re.fullmatch(pattern, part)
+        if got is None:
+            return None
+        for key, text in got.groupdict().items():
+            name = key.rstrip("0123456789")
+            if name == "month_name":
+                name, value = "month", MONTH_NAMES.index(text) + 1
+            elif name == "month_short":
+                name, value = "month", [m[:3] for m in MONTH_NAMES].index(text) + 1
+            else:
+                value = int(text)
+            if found.setdefault(name, value) != value:
+                return None
+    if not 1 <= found.get("month", 1) <= 12 or not 1 <= found.get("day", 1) <= 31:
+        return None
+    if "year" in found and not 1900 <= found["year"] <= 2099:
+        return None
+    return found
+
+
+def layout_parts(layout: str) -> frozenset[str]:
+    """Which of `year`, `month` and `day` a layout's folders carry."""
+    names = set(_TOKEN.findall(layout))
+    parts = set()
+    if "year" in names:
+        parts.add("year")
+    if names & {"month", "month_name", "month_short"}:
+        parts.add("month")
+    if "day" in names:
+        parts.add("day")
+    return frozenset(parts)
+
+
+def show_layout(layout: str) -> str:
+    """The layout as the owner types and reads it, with Windows separators."""
+    return layout.replace("/", "\\")
+
+
+def layout_caution(layout: str) -> str | None:
+    """Words for a layout that is allowed but unusual, or None. Never a refusal."""
+    names = set(_TOKEN.findall(layout))
+    if not names:
+        return "This layout has no date in it, so every photo goes into one folder."
+    if "year" not in names:
+        return "This layout has no year, so the same month of different years shares a folder."
+    if not names & {"month", "month_name", "month_short"}:
+        return "This layout has no month, so each year becomes one folder."
+    return None
 
 
 def validate_name_format(text: str) -> str:

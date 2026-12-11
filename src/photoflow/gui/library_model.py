@@ -24,6 +24,8 @@ __all__ = [
     "SEEN",
     "RemovedRequest",
     "RemovedResult",
+    "LayoutRequest",
+    "LayoutResult",
     "VideosRequest",
     "VideosResult",
     "count_words",
@@ -89,6 +91,61 @@ class RemovedResult:
     gone: int = 0
     recycled: int = 0
     removal_ref: str = ""
+
+
+#: `LayoutRequest.action`: record the saved layout and name format as a change and move the files to follow it.
+APPLY = "apply"
+
+
+@dataclass(frozen=True)
+class LayoutRequest:
+    """One owner click about the folder layout and the file names.
+
+    With no action it is a question: what would `folder_layout` and
+    `name_format` move (the plan), what is still owed, and which earlier
+    layouts there are; with neither given, only the last two. `APPLY`
+    reorganizes the library to follow the saved settings.
+    """
+
+    action: str | None = None
+    folder_layout: str | None = None
+    name_format: str | None = None
+
+    @property
+    def text(self) -> str:
+        return "Reorganize folders" if self.action == APPLY else "read folder layout"
+
+
+@dataclass(frozen=True)
+class LayoutResult:
+    """The plan for a layout (a question) or how a reorganize went (an action)."""
+
+    action: str | None = None
+    folder_layout: str = ""
+    name_format: str = ""
+    #: The plan: how many photos and videos would move, and a few of the owner's own files before and after.
+    planned: bool = False
+    photos: int = 0
+    videos: int = 0
+    in_place: int = 0
+    available: bool = True
+    samples: tuple[tuple[str, str], ...] = ()
+    #: A reorganize that was started and has not finished, what it moved so far, and the layout it left.
+    owed: bool = False
+    owed_moved: int = 0
+    owed_from: tuple[str, str] = ("", "")
+    #: `(folder layout, name format, until)` for the earlier layouts, newest first.
+    earlier: tuple[tuple[str, str, str], ...] = ()
+    #: A reorganize: how it went.
+    moved: int = 0
+    failed: int = 0
+    stopped: bool = False
+    folders_left: tuple[str, ...] = ()
+    message: str = ""
+
+    @property
+    def to_move(self) -> int:
+        return self.photos + self.videos
 
 
 @dataclass(frozen=True)
@@ -272,6 +329,68 @@ def videos_row_words(root: str | None, *, reachable: bool = True) -> str:
     if not reachable:
         return f"{root} can't be reached right now. New videos wait until it is back; photos carry on."
     return root
+
+
+def _moving(result: LayoutResult) -> str:
+    parts = []
+    if result.photos:
+        parts.append(count_words(result.photos, "photo", "photos"))
+    if result.videos:
+        parts.append(count_words(result.videos, "video", "videos"))
+    return " and ".join(parts) or "No photos"
+
+
+def layout_pending_words(result: LayoutResult | None) -> str:
+    """The line under a layout or file name choice that is not applied yet."""
+    if result is None or not result.planned:
+        return "Nothing changes until you review it."
+    if not result.to_move:
+        return "No photo has to move for this."
+    return f"Applying this moves {_moving(result)} into new folders. Nothing changes until you review it."
+
+
+def layout_confirmation(result: LayoutResult, *, synced: bool) -> tuple[str, str, str]:
+    """The question before a reorganize as `(title, body, action)`. Cancel is the default answer."""
+    n = result.to_move
+    lines = [f"{_moving(result)} will move to new folders."]
+    if result.samples:
+        pairs = "\n\n".join(f"{before}\n{after}" for before, after in result.samples)
+        lines.append(f"Now, then after:\n\n{pairs}")
+    if synced:
+        lines.append(
+            f"Your photos folder is in OneDrive. OneDrive will sync all {n:,} moves to your other devices. "
+            "That can take hours, and anything that points at the old folders (shortcuts, other apps) will need updating."
+        )
+    lines.append("Other files stay where they are. You can stop and continue later, or go back to this layout.")
+    return ("Reorganize your library?", "\n\n".join(lines), f"Move {count_words(n, 'file', 'files')}")
+
+
+def layout_result_words(result: LayoutResult) -> str:
+    """One sentence for how a reorganize went."""
+    if result.message and not result.moved and not result.stopped:
+        return result.message[:1].upper() + result.message[1:] + ("" if result.message.endswith(".") else ".")
+    if result.stopped:
+        return f"Reorganizing is paused. {count_words(result.moved, 'file', 'files')} moved so far."
+    words = f"Your library is reorganized. {count_words(result.moved, 'file', 'files')} moved."
+    if not result.moved:
+        words = "Your library already follows this layout."
+    if result.failed:
+        words = (
+            f"{count_words(result.moved, 'file', 'files')} moved. {count_words(result.failed, 'file', 'files')} "
+            f"could not be moved and stayed where {'it was' if result.failed == 1 else 'they were'}."
+        )
+    if result.folders_left:
+        n = len(result.folders_left)
+        words += (
+            f" {count_words(n, 'old folder still holds', 'old folders still hold')} files that are not photos or videos, "
+            f"so {'it was' if n == 1 else 'they were'} left in place."
+        )
+    return words
+
+
+def in_synced_folder(folder: str | None) -> bool:
+    """Whether a folder sits inside OneDrive, by its path."""
+    return bool(folder) and any(part.lower().startswith("onedrive") for part in folder.replace("\\", "/").split("/"))
 
 
 def videos_offer(result: VideosResult) -> tuple[str, str, str | None]:

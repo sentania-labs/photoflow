@@ -892,51 +892,233 @@ def test_the_open_buttons_open_the_folders(qapp, tmp_path: Path, monkeypatch) ->
 # -- file names ----------------------------------------------------------------------------
 
 
-def test_file_names_default_example_and_presets_save_when_chosen(qapp, tmp_path: Path) -> None:
-    from photoflow.naming import NAME_PRESETS
-
+def _layout_window(qapp, tmp_path: Path):
     window, config_file = _window(qapp, tmp_path, _sample_config(tmp_path))
-    places = window.settings_page.places
+    jobs: list = []
+    window.controller.submit = lambda job: (jobs.append(job) or True)
+    return window, config_file, window.settings_page.places, jobs
+
+
+def _answer_layout(places, jobs, **fields):
+    """Hand the Settings sheet the worker's answer to its newest layout question."""
+    from types import SimpleNamespace
+
+    from photoflow.gui.engine import JobKind
+    from photoflow.gui.library_model import LayoutResult
+
+    job = next(job for job in reversed(jobs) if job.kind == JobKind.LAYOUT_STATE)
+    payload = LayoutResult(
+        folder_layout=job.layout.folder_layout or places.folder_layout(),
+        name_format=job.layout.name_format or places.name_format(),
+        planned=job.layout.folder_layout is not None, **fields,
+    )
+    places._on_job_finished(SimpleNamespace(job=job, payload=payload, ok=True))
+    return payload
+
+
+def _ask(monkeypatch, *, accept: bool) -> list:
+    from PySide6.QtWidgets import QDialog
+
+    from photoflow.gui.tabs import removed as removed_ui
+
+    asked: list = []
+
+    def ask(dialog):
+        asked.append(dialog)
+        return QDialog.DialogCode.Accepted if accept else QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(removed_ui, "ask", ask)
+    return asked
+
+
+def test_a_file_name_or_layout_choice_is_shown_and_not_saved_until_it_is_reviewed(qapp, tmp_path: Path) -> None:
+    from photoflow.naming import LAYOUT_PRESETS, NAME_PRESETS
+
+    window, config_file, places, jobs = _layout_window(qapp, tmp_path)
     try:
+        before = config_file.read_text(encoding="utf-8")
         assert places.names_row.sub.text() == "Like IMG_4821-3fa91c2e.heic"
-        assert not places.custom_area.isVisibleTo(places)
+        assert places.layout_row.sub.text() == "Like 2025\\07\\IMG_4821-3fa91c2e.heic"
+        assert not places.custom_area.isVisibleTo(places) and not places.pending_area.isVisibleTo(places)
         assert [places.name_combo.itemText(i) for i in range(places.name_combo.count())][:3] == [t for t, _ in NAME_PRESETS]
+        assert [places.layout_combo.itemText(i) for i in range(places.layout_combo.count())][:4] == [t for t, _ in LAYOUT_PRESETS]
+
         places.name_combo.setCurrentIndex(1)
         places.name_combo.activated.emit(1)
-        assert load_config(config_file).name_format == "{date}_{time}_{stem}"
-        assert window.config.name_format == "{date}_{time}_{stem}"
+        places.layout_combo.setCurrentIndex(1)
+        places.layout_combo.activated.emit(1)
+
         assert places.names_row.sub.text() == "Like 20250704_143209_IMG_4821.heic"
+        assert places.layout_row.sub.text() == "Like 2025\\07-July\\20250704_143209_IMG_4821.heic"
+        assert places.pending_area.isVisibleTo(places) and places.pending_words.text().startswith("Not applied yet.")
+        assert config_file.read_text(encoding="utf-8") == before, "choosing saves nothing"
+        assert window.config.name_format == "{stem}-{id}"
+
+        places.discard_button.click()
+        assert not places.pending_area.isVisibleTo(places)
+        assert places.name_combo.currentIndex() == 0 and places.layout_combo.currentIndex() == 0
+        assert config_file.read_text(encoding="utf-8") == before
     finally:
         window.close()
 
 
-def test_a_custom_file_name_format_saves_only_when_it_is_valid(qapp, tmp_path: Path) -> None:
-    window, config_file = _window(qapp, tmp_path, _sample_config(tmp_path))
-    page = window.settings_page
-    places = page.places
-    try:
-        last = places.name_combo.count() - 1
-        places.name_combo.setCurrentIndex(last)
-        places.name_combo.activated.emit(last)
-        assert places.custom_area.isVisibleTo(places)
+def test_review_counts_then_asks_and_only_a_yes_saves_and_starts_the_reorganize(qapp, tmp_path: Path, monkeypatch) -> None:
+    from photoflow.gui.engine import JobKind
+    from photoflow.gui.library_model import APPLY
 
+    window, config_file, places, jobs = _layout_window(qapp, tmp_path)
+    try:
         before = config_file.read_text(encoding="utf-8")
+        places.layout_combo.setCurrentIndex(1)
+        places.layout_combo.activated.emit(1)
+        places.review_button.click()
+        question = jobs[-1]
+        assert question.kind == JobKind.LAYOUT_STATE
+        assert (question.layout.folder_layout, question.layout.name_format) == ("{year}/{month}-{month_name}", "{stem}-{id}")
+
+        asked = _ask(monkeypatch, accept=False)
+        samples = (("C:/Lib/2025/07/IMG_1-aa.heic", "C:/Lib/2025/07-July/IMG_1-aa.heic"),)
+        _answer_layout(places, jobs, photos=12480, videos=312, samples=samples)
+        [dialog] = asked
+        assert dialog.windowTitle() == "Reorganize your library?"
+        assert config_file.read_text(encoding="utf-8") == before, "Cancel saves nothing and moves nothing"
+        assert not any(job.kind == JobKind.LAYOUT_ACTION for job in jobs)
+        assert "12,480 photos and 312 videos" in places.pending_words.text()
+
+        _ask(monkeypatch, accept=True)
+        places.review_button.click()
+        _answer_layout(places, jobs, photos=12480, videos=312, samples=samples)
+        saved = load_config(config_file)
+        assert saved.folder_layout == "{year}/{month}-{month_name}" and window.config.folder_layout == saved.folder_layout
+        assert jobs[-1].kind == JobKind.LAYOUT_ACTION and jobs[-1].layout.action == APPLY
+        assert not places.pending_area.isVisibleTo(places)
+    finally:
+        window.close()
+
+
+def test_a_change_that_moves_nothing_is_saved_without_a_question(qapp, tmp_path: Path, monkeypatch) -> None:
+    window, config_file, places, jobs = _layout_window(qapp, tmp_path)
+    try:
+        asked = _ask(monkeypatch, accept=False)
+        places.layout_combo.setCurrentIndex(2)
+        places.layout_combo.activated.emit(2)
+        places.review_button.click()
+        _answer_layout(places, jobs)
+        assert asked == [] and load_config(config_file).folder_layout == "{year}/{year}-{month}"
+    finally:
+        window.close()
+
+
+def test_a_custom_layout_is_refused_when_unsafe_and_only_cautioned_when_odd(qapp, tmp_path: Path) -> None:
+    window, config_file, places, jobs = _layout_window(qapp, tmp_path)
+    try:
+        before = config_file.read_text(encoding="utf-8")
+        last = places.layout_combo.count() - 1
+        places.layout_combo.setCurrentIndex(last)
+        places.layout_combo.activated.emit(last)
+        assert places.layout_custom.isVisibleTo(places)
+
+        for bad in ("{yaer}", "..\\{year}", "C:\\x", "{year}\\"):
+            places.layout_edit.setText(bad)
+            places.layout_edit.textEdited.emit(bad)
+            assert places.layout_row.sub.property("status") == "bad", bad
+            assert not places.pending_area.isVisibleTo(places) and places.review_layout() is False
+        assert config_file.read_text(encoding="utf-8") == before
+
+        places.layout_edit.setText("{year}")
+        places.layout_edit.textEdited.emit("{year}")
+        assert places.layout_row.sub.property("status") is None
+        assert "no month" in places.layout_caution.text() and places.pending_area.isVisibleTo(places)
+
+        places.name_combo.setCurrentIndex(places.name_combo.count() - 1)
+        places.name_combo.activated.emit(places.name_combo.count() - 1)
         places.name_edit.setText("{nope}")
         places.name_edit.textEdited.emit("{nope}")
-        assert places.names_row.sub.property("status") == "bad"
-        assert places.commit_name_format() is False
+        assert places.names_row.sub.property("status") == "bad" and places.commit_name_format() is False
         assert config_file.read_text(encoding="utf-8") == before
-        assert window.config.name_format != "{nope}"
-
-        places.name_edit.setText("{year}-{month}-{stem}")
-        places.name_edit.textEdited.emit("{year}-{month}-{stem}")
-        assert places.names_row.sub.property("status") is None
-        places.name_edit.editingFinished.emit()
-        assert load_config(config_file).name_format == "{year}-{month}-{stem}"
-        assert window.config.name_format == "{year}-{month}-{stem}"
-        assert places.name_combo.currentIndex() == last
     finally:
         window.close()
+
+
+def test_a_paused_reorganize_offers_continue_and_go_back_and_earlier_layouts_can_be_used_again(qapp, tmp_path: Path, monkeypatch) -> None:
+    from photoflow.gui.engine import JobKind
+    from photoflow.gui.library_model import APPLY, LayoutRequest
+
+    window, config_file, places, jobs = _layout_window(qapp, tmp_path)
+    try:
+        window.show()
+        window._select_tab("settings")
+        qapp.processEvents()
+        assert any(job.kind == JobKind.LAYOUT_STATE and job.layout == LayoutRequest() for job in jobs), "the sheet asks what is owed"
+        assert not places.status_area.isVisibleTo(places) and not places.earlier_area.isVisibleTo(places)
+
+        _answer_layout(
+            places, jobs, owed=True, owed_moved=4210, owed_from=("{year}/{month}/{day}", "{date}_{time}"),
+            earlier=(("{year}/{month}-{month_name}", "{stem}-{id}", "2026-03-02T10:00:00+00:00"),),
+        )
+        assert "paused" in places.layout_status.text() and "4,210" in places.layout_status.text()
+        assert places.layout_continue.isVisibleTo(places) and places.layout_back.isVisibleTo(places)
+        assert not places.layout_stop.isVisibleTo(places)
+        [again] = places.earlier_buttons
+
+        places.layout_continue.click()
+        assert jobs[-1].kind == JobKind.LAYOUT_ACTION and jobs[-1].layout.action == APPLY
+
+        places.layout_back.click()
+        assert (jobs[-1].layout.folder_layout, jobs[-1].layout.name_format) == ("{year}/{month}/{day}", "{date}_{time}")
+
+        again.click()
+        assert (jobs[-1].layout.folder_layout, jobs[-1].layout.name_format) == ("{year}/{month}-{month_name}", "{stem}-{id}")
+        assert places.layout_combo.currentIndex() == 1
+    finally:
+        window.close()
+
+
+def test_a_running_reorganize_shows_how_far_it_is_and_locks_the_choices(qapp, tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from photoflow.gui.engine import EVERY_SOURCE, Job, JobKind
+    from photoflow.gui.library_model import APPLY, LayoutRequest, LayoutResult
+
+    window, config_file, places, jobs = _layout_window(qapp, tmp_path)
+    try:
+        window.show()
+        window._select_tab("settings")
+        qapp.processEvents()
+        job = Job(JobKind.LAYOUT_ACTION, EVERY_SOURCE, layout=LayoutRequest(action=APPLY))
+        places._on_job_started(job)
+        assert places.layout_stop.isVisibleTo(places) and not places.layout_combo.isEnabled()
+        places._on_audit("reorganize.progress", {"done": 4200, "planned": 12792})
+        assert places.layout_status.text() == "Reorganizing your folders: 4,200 of 12,792 moved."
+
+        done = LayoutResult(action=APPLY, moved=12792, folders_left=("C:/Lib/2025/03",))
+        places._on_job_finished(SimpleNamespace(job=job, payload=done, ok=True))
+        assert not places.status_area.isVisibleTo(places) and places.layout_combo.isEnabled()
+    finally:
+        window.close()
+
+
+def test_the_words_for_a_reorganize() -> None:
+    from photoflow.gui import library_model
+    from photoflow.gui.library_model import LayoutResult
+
+    plan = LayoutResult(planned=True, photos=12480, videos=312, samples=(("a/2025/07/x.heic", "a/2025/07-July/x.heic"),))
+    title, body, action = library_model.layout_confirmation(plan, synced=True)
+    assert title == "Reorganize your library?" and action == "Move 12,792 files"
+    assert body.startswith("12,480 photos and 312 videos will move to new folders.")
+    assert "a/2025/07/x.heic\na/2025/07-July/x.heic" in body and "OneDrive will sync all 12,792 moves" in body
+    assert "OneDrive" not in library_model.layout_confirmation(plan, synced=False)[1]
+    assert library_model.in_synced_folder("C:\\Users\\You\\OneDrive\\Pictures") and not library_model.in_synced_folder("D:\\Photos")
+    assert library_model.layout_pending_words(plan) == (
+        "Applying this moves 12,480 photos and 312 videos into new folders. Nothing changes until you review it."
+    )
+    assert library_model.layout_pending_words(LayoutResult(planned=True)) == "No photo has to move for this."
+    assert library_model.layout_result_words(LayoutResult(moved=3, folders_left=("x",))) == (
+        "Your library is reorganized. 3 files moved. 1 old folder still holds files that are not photos or videos, "
+        "so it was left in place."
+    )
+    assert library_model.layout_result_words(LayoutResult(moved=2, stopped=True)) == "Reorganizing is paused. 2 files moved so far."
+    assert "could not be moved" in library_model.layout_result_words(LayoutResult(moved=2, failed=1))
 
 
 # -- the nightly check, the book year, and Advanced ----------------------------------------

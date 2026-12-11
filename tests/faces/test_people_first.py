@@ -113,7 +113,7 @@ def units(catalog: Catalog) -> dict[int, list[int]]:
 def test_v26_keeps_names_but_no_face_links_drops_the_groups_photoflow_made_and_turns_rejections_into_dismissals(tmp_path: Path) -> None:
     db = tmp_path / "catalog.sqlite"
     with Catalog(db) as catalog:
-        assert catalog.schema_version == SCHEMA_VERSION == 28
+        assert catalog.schema_version == SCHEMA_VERSION == 29
         tables = {row[0] for row in catalog.conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         assert {"face_twins", "face_leads", "face_not_person", "face_dismissals", "people_undo", "face_removals", "removed_faces", "face_match_state"} <= tables
         faces = plant(catalog, [(0, 0), (0, 5), (0, 10), (1, 0), (1, 5), (2, 0), (3, 0)])
@@ -140,7 +140,7 @@ def test_v26_keeps_names_but_no_face_links_drops_the_groups_photoflow_made_and_t
     raw.close()
 
     with Catalog(db) as catalog:
-        assert catalog.schema_version == 28
+        assert catalog.schema_version == 29
         assert [(person.name, person.faces) for person in catalog.named_people()] == [("Alice", 0)]
         assert catalog.conn.execute("SELECT COUNT(*) FROM people").fetchone()[0] == 1
         assert catalog.conn.execute("SELECT COUNT(*) FROM person_faces").fetchone()[0] == 0

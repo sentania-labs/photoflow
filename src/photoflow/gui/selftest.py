@@ -39,6 +39,7 @@ REQUIRED_CORE_MODULES = (
     "photoflow.inspector",
     "photoflow.variants",
     "photoflow.correct",
+    "photoflow.reorganize",
     "photoflow.classify",
     "photoflow.batch",
     "photoflow.consolidate",

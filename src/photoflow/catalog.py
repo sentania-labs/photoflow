@@ -19,6 +19,7 @@ from photoflow.metadata import AMBIGUOUS_ZONE_NOTE
 
 __all__ = [
     "SCHEMA_VERSION",
+    "LayoutChangeRow",
     "LIBRARY_SOURCE",
     "PLACEMENT_REASON_ADOPTED",
     "RUN_KIND_LIBRARY",
@@ -145,7 +146,7 @@ __all__ = [
     "move_with_verify",
 ]
 
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 29
 
 #: The reserved source name the library scan files hand-placed photos under
 #: (`files.account`, `local_inventory.source`). Not `library`, which already
@@ -750,6 +751,21 @@ class StorageTotals:
     staging_bytes: int
     library_files: int
     library_bytes: int
+
+
+@dataclass(frozen=True)
+class LayoutChangeRow:
+    """One applied change of the folder layout or file name format (schema v29)."""
+
+    id: int
+    folder_layout: str
+    name_format: str
+    prev_folder_layout: str
+    prev_name_format: str
+    started_at: str
+    finished_at: str | None = None
+    moved: int = 0
+    note: str = ""
 
 
 @dataclass(frozen=True)
@@ -2016,6 +2032,8 @@ class Catalog:
                 self._migrate_v26_to_v27()
             elif version == 27:
                 self._migrate_v27_to_v28()
+            elif version == 28:
+                self._migrate_v28_to_v29()
             version = self._current_version()
 
     def _current_version(self) -> int:
@@ -2070,6 +2088,7 @@ class Catalog:
             self._create_v26_tables()
             self._create_v27_tables()
             self._create_v28_tables()
+            self._create_v29_tables()
             self._set_version(SCHEMA_VERSION)
             self.conn.execute("COMMIT")
         except BaseException:
@@ -2078,6 +2097,43 @@ class Catalog:
 
     def _set_version(self, version: int) -> None:
         self.conn.execute("INSERT INTO schema_version (version) VALUES (?)", (version,))
+
+    def _create_v29_tables(self) -> None:
+        """The v29 DDL (`layout_changes`), inside the caller's transaction.
+
+        One row per change of the folder layout or the file name format
+        the owner applied: what it changed from and to, and whether the
+        reorganize it started has finished. The newest row without
+        `finished_at` is a reorganize still owed; the rows together are the
+        earlier layouts the owner can go back to.
+        """
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS layout_changes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                folder_layout TEXT NOT NULL,
+                name_format TEXT NOT NULL,
+                prev_folder_layout TEXT NOT NULL,
+                prev_name_format TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                finished_at TEXT,
+                moved INTEGER NOT NULL DEFAULT 0,
+                note TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
+
+    def _migrate_v28_to_v29(self) -> None:
+        """Add the layout changes table. Nothing else moves."""
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            if self._current_version() < 29:
+                self._create_v29_tables()
+                self._set_version(29)
+            self.conn.execute("COMMIT")
+        except BaseException:
+            self.conn.execute("ROLLBACK")
+            raise
 
     def _create_v28_tables(self) -> None:
         """The v28 DDL (`removals`, `removal_members`, `duplicate_dismissals`), inside the caller's transaction.
@@ -6788,6 +6844,52 @@ class Catalog:
     # Duplicate groups the owner dismissed (schema v28)
     # ------------------------------------------------------------------
 
+    # ------------------------------------------------------------------
+    # Folder layout and file name changes (schema v29)
+    # ------------------------------------------------------------------
+
+    def start_layout_change(
+        self, *, folder_layout: str, name_format: str, prev_folder_layout: str, prev_name_format: str
+    ) -> int:
+        """Record that the owner applied a layout, closing any change still open as replaced. Returns the row id."""
+        now = _now()
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            self.conn.execute(
+                "UPDATE layout_changes SET finished_at = ?, note = 'replaced before it finished' WHERE finished_at IS NULL",
+                (now,),
+            )
+            cursor = self.conn.execute(
+                "INSERT INTO layout_changes (folder_layout, name_format, prev_folder_layout, prev_name_format, started_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (folder_layout, name_format, prev_folder_layout, prev_name_format, now),
+            )
+            self.conn.execute("COMMIT")
+        except BaseException:
+            self.conn.execute("ROLLBACK")
+            raise
+        return int(cursor.lastrowid)
+
+    def open_layout_change(self) -> LayoutChangeRow | None:
+        """The reorganize still owed: the newest change that has not finished, or None."""
+        row = self.conn.execute(
+            "SELECT * FROM layout_changes WHERE finished_at IS NULL ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        return _layout_change(row) if row else None
+
+    def add_layout_moves(self, change_id: int, moved: int) -> None:
+        self.conn.execute("UPDATE layout_changes SET moved = moved + ? WHERE id = ?", (int(moved), change_id))
+
+    def finish_layout_change(self, change_id: int) -> None:
+        self.conn.execute(
+            "UPDATE layout_changes SET finished_at = ? WHERE id = ? AND finished_at IS NULL", (_now(), change_id)
+        )
+
+    def layout_changes(self, limit: int = 20) -> list[LayoutChangeRow]:
+        """The newest changes first."""
+        rows = self.conn.execute("SELECT * FROM layout_changes ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
+        return [_layout_change(row) for row in rows]
+
     def note_found_videos(self, file_ids: Iterable[int]) -> None:
         """Remember that the scan moved these videos out of the photos folder, for Home to mention once."""
         now = _now()
@@ -9834,6 +9936,20 @@ def _group_row(row: sqlite3.Row, members: tuple[VariantMemberRow, ...]) -> Varia
         members=members,
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+    )
+
+
+def _layout_change(row: sqlite3.Row) -> LayoutChangeRow:
+    return LayoutChangeRow(
+        id=int(row["id"]),
+        folder_layout=str(row["folder_layout"]),
+        name_format=str(row["name_format"]),
+        prev_folder_layout=str(row["prev_folder_layout"]),
+        prev_name_format=str(row["prev_name_format"]),
+        started_at=str(row["started_at"]),
+        finished_at=str(row["finished_at"]) if row["finished_at"] is not None else None,
+        moved=int(row["moved"]),
+        note=str(row["note"]),
     )
 
 
