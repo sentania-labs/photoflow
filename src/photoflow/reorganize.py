@@ -191,7 +191,7 @@ def _really_under(path: Path, root: Path) -> bool:
 
 
 def _stays_inside(dest: Path, roots: list[Path]) -> bool:
-    """Whether a file written at `dest` really lands inside its root: no link or junction on the way leads out."""
+    """Whether a file at `dest` (there now, or about to be written) is really inside its root: no link or junction on the way leads out."""
     root = next((r for r in roots if _under(dest, r)), None)
     if root is None:
         return False
@@ -250,7 +250,7 @@ def plan_moves(
         chosen: str | None = None
         hand = catalog.is_adopted(copy)
         if hand:
-            chosen, folder = _hand_placed(copy, decision, path, root, layout, known, zone)
+            chosen, folder = _hand_placed(copy, decision, path, root, layout, known, zone, catalog)
             if folder is not None:
                 dest = path if folder == path.parent else _free(folder, path.name, copy, catalog, taken)
         else:
@@ -299,7 +299,7 @@ def _known_layouts(layout: str, config, catalog: Catalog) -> list[str]:
 
 
 def _hand_placed(
-    copy: CopyRecord, decision, path: Path, root: Path, layout: str, known: list[str], zone
+    copy: CopyRecord, decision, path: Path, root: Path, layout: str, known: list[str], zone, catalog: Catalog
 ) -> tuple[str | None, Path | None]:
     """`(date, folder)` for a file the owner copied in by hand, or `(None, None)` when it stays put.
 
@@ -320,11 +320,19 @@ def _hand_placed(
             moment = local_moment(decision.chosen, zone)
         except ValueError:
             moment = None
+    # The date he filed it under, kept by an earlier reorganize: it fills in what a
+    # less detailed folder no longer says (the month, under a year-only layout).
+    filed = None
+    with contextlib.suppress(ValueError, TypeError):
+        kept = placed_under(copy, catalog)
+        filed = local_moment(kept, zone) if kept else None
     for shape in known:
         said = parse_folder(shape, parts)
         if said is None:
             continue
-        if wanted <= set(said):
+        if filed is not None and all(getattr(filed, key) == value for key, value in said.items()):
+            stamp = filed
+        elif wanted <= set(said):
             try:
                 stamp = datetime(said.get("year", 2000), said.get("month", 1), said.get("day", 1))
             except ValueError:
@@ -335,8 +343,8 @@ def _hand_placed(
             stamp = moment
         else:
             return None, None
-        chosen = decision.chosen if decision is not None and decision.chosen else stamp.strftime("%Y-%m-%dT%H:%M:%S")
-        return chosen, root.joinpath(*render_folder(layout, stamp))
+        # The move is recorded under the date he filed it by, not the photo's own.
+        return stamp.strftime("%Y-%m-%dT%H:%M:%S"), root.joinpath(*render_folder(layout, stamp))
     return None, None
 
 
@@ -503,7 +511,7 @@ def reorganize(
                 "reorganize.progress",
                 {"done": index, "planned": len(plan.moves), "folder": move.dest.parent.as_posix()},
             )
-        if not _stays_inside(move.dest, roots):
+        if not _stays_inside(move.dest, roots) or not _stays_inside(Path(move.copy.path), roots):
             report.failed += 1
             continue
         outcome = move_one(copy, move, catalog=catalog, sink=sink, report=place_report)
@@ -543,7 +551,7 @@ def settle_files(config, file_ids: Iterable[int], *, catalog: Catalog, sink: Aud
     for move in plan.moves:
         if stop_requested():
             break
-        if not _stays_inside(move.dest, roots):
+        if not _stays_inside(move.dest, roots) or not _stays_inside(Path(move.copy.path), roots):
             continue
         outcome = move_one(move.copy, move, catalog=catalog, sink=sink, report=place_report)
         if outcome is OUTCOME_PLACED or isinstance(outcome, DeleteFailed):

@@ -501,3 +501,44 @@ def test_a_layout_row_that_is_not_a_layout_is_passed_over(config, catalog) -> No
     )
     known = _known_layouts(NAMED, config, catalog)
     assert NAMED in known and all("__" not in layout and ".." not in layout for layout in known)
+
+
+def test_a_file_reached_through_a_link_out_of_the_library_is_never_moved(config, catalog, tmp_path) -> None:
+    import os
+    import shutil
+
+    files = placed(config, catalog)
+    year = Path(files[0].path).parent.parent
+    outside = tmp_path / "outside"
+    shutil.move(str(year), str(outside))
+    try:
+        os.symlink(outside, year, target_is_directory=True)
+    except OSError:
+        pytest.skip("this account cannot make links")
+    before = sorted(p.relative_to(outside).as_posix() for p in outside.rglob("*"))
+
+    # A layout whose folders are not under the link: only the files' own paths go through it.
+    report, _ = run(change(config, catalog, folder_layout="Photos {year}"), catalog)
+
+    assert report.moved == 0 and report.failed == 3
+    assert sorted(p.relative_to(outside).as_posix() for p in outside.rglob("*")) == before
+    assert not (config.library_root / "Photos 2025").exists()
+
+
+def test_a_hand_filed_month_survives_a_layout_without_months(config, catalog) -> None:
+    from photoflow.catalog import LIBRARY_SOURCE
+
+    placed(config, catalog, 1)
+    hand = config.library_root / "2025" / "12" / "scan.heic"  # its own date is April 2025
+    hand.parent.mkdir(parents=True)
+    hand.write_bytes(distinct(52))
+    run_library_scan(config, sink=RecordingSink(), catalog=catalog, settle_seconds=0)
+    dates(config, catalog, account=LIBRARY_SOURCE)
+    record = catalog.copy_for_path(hand.as_posix())
+
+    yearly = change(config, catalog, folder_layout="{year}")
+    run(yearly, catalog)
+    assert catalog.copy_by_id(record.id).path == (config.library_root / "2025" / "scan.heic").as_posix()
+
+    run(change(yearly, catalog, folder_layout=config.folder_layout), catalog)
+    assert catalog.copy_by_id(record.id).path == hand.as_posix() and hand.is_file()
